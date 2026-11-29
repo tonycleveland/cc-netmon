@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Setup{% endblock %}
+{% block heading %}Monitor setup{% endblock %}
+{% block body %}
+{% if msg %}<div class="card mono" style="white-space:pre-wrap">{{ msg }}</div>{% endif %}
+<div class="grid">
+<form class="card" method="post">
+  <h2 style="margin-top:0">1. Start a new test</h2>
+  <p class="muted">Wipes all logs and the saved Wi-Fi network, then starts recording fresh. Do this before every customer.</p>
+  <input type="hidden" name="action" value="reset">
+  <label>Customer name</label><input name="customer" value="{{ g.customer if g.customer != 'Unassigned' else '' }}" required>
+  <label>Job number</label><input name="job" value="{{ g.job_id }}">
+  <label>Where it's plugged in</label><input name="site" placeholder="e.g. office, wired to gateway eero" value="{{ g.site }}">
+  <label>Role</label>
+  <select name="role" style="padding:8px;width:100%">
+    {% for k, v in roles.items() %}<option value="{{ k }}" {% if k == role %}selected{% endif %}>{{ v }} ({{ k }})</option>{% endfor %}
+  </select>
+  <p class="muted" style="font-size:13px;margin:4px 0 0">Gateway: wired to the main router. Runs speed tests, DNS checks and the device scan.
+  Satellite: wired to a mesh satellite. Runs the backhaul speed test to the gateway unit instead.</p>
+  <label>Other unit on this job (optional)</label><input name="peers" placeholder="e.g. cc-netmon-a" value="{{ g.peers }}">
+  <p class="muted" style="font-size:13px;margin:4px 0 0">Its Tailscale name. Links the two units for the combined report and the backhaul test.</p>
+  <p><button onclick="return confirm('Erase all recorded data and start a new test?')">Erase &amp; start new test</button></p>
+</form>
+<form class="card" method="post">
+  <h2 style="margin-top:0">2. Wi-Fi vantage point (optional)</h2>
+  <p class="muted">Joins the customer's Wi-Fi as an extra vantage point, logged alongside the cable. Most useful near the spot where the customer's calls drop. Power saving is turned off so it doesn't skew latency.</p>
+  <input type="hidden" name="action" value="wifi">
+  <label>Network name (SSID)</label><input name="ssid" required>
+  <label>Password</label><input name="password" type="password" autocomplete="off">
+  <p><button>Join Wi-Fi</button></p>
+</form>
+</div>
+<form method="post"><input type="hidden" name="action" value="nowifi"><button style="background:#5b6770">Forget Wi-Fi</button></form>
+{% endblock %}

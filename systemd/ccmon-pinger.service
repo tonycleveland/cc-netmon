@@ -1,0 +1,10 @@
+[Unit]
+Description=ccmon 1-second ping logger
+After=network.target
+[Service]
+WorkingDirectory=/opt/ccmon/ccmon
+ExecStart=/usr/bin/python3 -u /opt/ccmon/ccmon/pinger.py
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Run the dashboard/report against simulated data, no Pi needed.
+
+Seeds two linked units (gateway on :8101, satellite on :8102) with a day of
+pings and a known set of outages, starts both web servers, and optionally
+screenshots every page.
+
+    pip install flask waitress            # once
+    python tools/simulate.py              # servers stay up until Ctrl+C
+    python tools/simulate.py --shots out  # also save PNGs (needs: pip install playwright
+                                          #   && playwright install chromium)
+    python tools/simulate.py --check      # render every page once, exit non-zero on error
+
+Expected result of the seeded scenario (the regression test for diagnosis logic):
+    1x internet line   - both units lose the internet, router stays up
+    2x backhaul        - only the satellite loses the router
+    1x main router     - both units lose the router
+"""
+import argparse
+import importlib
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP = os.path.join(ROOT, "ccmon")
+SIM = os.path.join(ROOT, ".sim")
+sys.path.insert(0, APP)
+
+
+def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
+    d = os.path.join(SIM, name)
+    os.makedirs(d)
+    conf = open(os.path.join(ROOT, "etc", "ccmon.conf")).read()
+    conf = (conf.replace("role = gateway", f"role = {role}")
+                .replace("peers =", f"peers = 127.0.0.1:{peer_port}")
+                .replace("port = 80", f"port = {port}")
+                .replace("customer = Unassigned", "customer = Jane Smith")
+                .replace("job_id =", "job_id = 1042")
+                .replace("site =", "site = " + ("office, at gateway eero" if role == "gateway"
+                                                 else "upstairs satellite eero")))
+    open(os.path.join(d, "ccmon.conf"), "w").write(conf)
+    os.environ["CCMON_DATA"], os.environ["CCMON_CONF"] = d, os.path.join(d, "ccmon.conf")
+    import common
+    importlib.reload(common)
+    con = common.connect()
+    now = time.time()
+    start = now - 86400
+    common.meta_set(con, "test_start", start)
+    base = 2 if role == "gateway" else 9
+    ifaces = ["eth0"] + (["wlan0"] if wifi else [])
+    rows = [(t, i, tg, None if random.random() < .002 else b * (3 if i == "wlan0" else 1)
+             + random.expovariate(.4))
+            for t in range(int(start), int(now), 10) for i in ifaces
+            for tg, b in (("gateway", base), ("1.1.1.1", 15), ("8.8.8.8", 17))]
+    con.executemany("INSERT INTO pings VALUES(?,?,?,?)", rows)
+    con.executemany("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,'')",
+                    [(start + a, start + b, k, i) for a, b, k, i in events])
+    for k in range(12):
+        ts = start + k * 7200 + 900
+        if role == "gateway":
+            con.execute("INSERT INTO speedtests VALUES(?,?,?,?,?,?,?,?)",
+                        (ts, "eth0", random.uniform(280, 330), random.uniform(20, 24), 12, 2, "Sim", None))
+            con.execute("INSERT INTO dns VALUES(?,?,?,?,?)", (ts, "eth0", "google.com", "192.168.4.1",
+                                                              random.choice([8, 12, 15])))
+        if wifi:
+            con.execute("INSERT INTO wifi VALUES(?,?,?,?,?,?)",
+                        (ts, "Smith", "aa:bb:cc:00:00:0" + str(k % 2), -60 - random.random() * 10, 5180, 400))
+    if backhaul:
+        for k in range(20):
+            con.execute("INSERT INTO backhaul VALUES(?,?,?,?,?,?,?)",
+                        (start + k * 3600, "cc-netmon-a", "192.168.4.20",
+                         random.uniform(30, 420), random.uniform(30, 450), 3, None))
+    con.commit()
+    return d
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--shots", help="folder for page screenshots")
+    ap.add_argument("--check", action="store_true", help="render all pages once and exit")
+    args = ap.parse_args()
+    shutil.rmtree(SIM, ignore_errors=True)
+    T1, T2, T3 = 10000, 40000, 70000
+    gw = seed("gateway", "gateway", 8102, 8101,
+              [(T1, T1 + 95, "internet_down", "eth0"), (T3, T3 + 180, "gateway_down", "eth0")],
+              wifi=True)
+    sat = seed("satellite", "satellite", 8101, 8102,
+               [(T1 + 1, T1 + 97, "internet_down", "eth0"), (T2, T2 + 42, "gateway_down", "eth0"),
+                (T2 + 5000, T2 + 5020, "gateway_down", "eth0"), (T3, T3 + 181, "gateway_down", "eth0")],
+               backhaul=True)
+    procs = []
+    for d in (gw, sat):
+        env = dict(os.environ, CCMON_DATA=d, CCMON_CONF=os.path.join(d, "ccmon.conf"))
+        procs.append(subprocess.Popen([sys.executable, "web.py"], cwd=APP, env=env))
+    time.sleep(2.5)
+    pages = ["/", "/report", "/setup", "/api/info", "/api/status", "/api/series?hours=0",
+             "/api/outages?since=0", "/export.zip"]
+    ok = True
+    try:
+        for port in (8101, 8102):
+            for p in pages:
+                try:
+                    code = urllib.request.urlopen(f"http://127.0.0.1:{port}{p}", timeout=20).status
+                except Exception as e:
+                    code = e
+                print(f":{port}{p} -> {code}")
+                ok &= code == 200
+        rep = urllib.request.urlopen("http://127.0.0.1:8102/report").read().decode()
+        for want in ("Internet line (ISP / modem / ONT)", "Satellite lost its link", "Main router rebooted"):
+            found = want in rep
+            print(f"combined view has '{want}': {found}")
+            ok &= found
+        if args.shots:
+            from playwright.sync_api import sync_playwright
+            os.makedirs(args.shots, exist_ok=True)
+            with sync_playwright() as pw:
+                b = pw.chromium.launch()
+                pg = b.new_page(viewport={"width": 1200, "height": 900})
+                for port, unit in ((8101, "gateway"), (8102, "satellite")):
+                    for p, n in (("/", "dashboard"), ("/report", "report"), ("/setup", "setup")):
+                        pg.goto(f"http://127.0.0.1:{port}{p}")
+                        pg.wait_for_timeout(1500)
+                        pg.screenshot(path=os.path.join(args.shots, f"{unit}-{n}.png"), full_page=True)
+                b.close()
+            print(f"screenshots in {args.shots}")
+        if args.check:
+            sys.exit(0 if ok else 1)
+        print("\nGateway:   http://127.0.0.1:8101/   Satellite: http://127.0.0.1:8102/   Ctrl+C to stop")
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for p in procs:
+            p.terminate()
+
+
+if __name__ == "__main__":
+    main()

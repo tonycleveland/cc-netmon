@@ -1,0 +1,10 @@
+#!/bin/bash
+# Quick health check from the command line.
+echo "== Unit: $(hostname)  role/peer: $(python3 -c "import sys;sys.path.insert(0,'/opt/ccmon/ccmon');from common import load_conf,role;c=load_conf();print(role(c), c['general']['peers'] or '-')")"
+echo "== Services"; systemctl --no-pager --plain is-active ccmon-pinger ccmon-probe ccmon-web ccmon-iperf tailscaled | paste <(echo -e "pinger\nprobe\nweb\niperf\ntailscale") -
+echo "== Addresses"; ip -4 -br addr | grep -v '^lo'
+echo "== Tailscale"; tailscale status --self --peers=false 2>/dev/null | head -1; tailscale ip -4 2>/dev/null
+echo "== Clock synced: $(timedatectl show -p NTPSynchronized --value)  ($(date))"
+echo "== Last 10 events"
+sqlite3 -header -column /var/lib/ccmon/ccmon.db "SELECT datetime(ts_start,'unixepoch','localtime') start, CASE WHEN ts_end>ts_start THEN CAST(ts_end-ts_start AS INT)||'s' WHEN ts_end IS NULL OR ts_end=0 THEN 'ongoing' ELSE '' END dur, kind, iface, detail FROM events ORDER BY ts_start DESC LIMIT 10" 2>/dev/null
+echo "== Disk"; df -h / | tail -1

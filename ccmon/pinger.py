@@ -1,0 +1,144 @@
+"""1-second ping logger per interface (gateway + internet targets) with outage events.
+
+One `ping` process per (interface, target). Outage state is derived from
+"seconds since last good reply", so a crashed ping, a dead link and lost
+packets all count the same way.
+"""
+import re
+import subprocess
+import sys
+import threading
+import time
+
+from common import (Alerter, active_interfaces, connect, csv_list, fmt_dur,
+                    fmt_ts, iface_gateway, load_conf)
+
+REPLY = re.compile(r"^\[(\d+\.\d+)\].*icmp_seq=(\d+).*time=([\d.]+) ms")
+NOANSWER = re.compile(r"^\[(\d+\.\d+)\] no answer yet for icmp_seq=(\d+)")
+
+conf = load_conf()
+OUTAGE_S = float(conf["ping"]["outage_seconds"])
+MIN_ALERT_S = float(conf["alerts"]["min_outage_seconds"])
+INET_TARGETS = csv_list(conf["ping"]["targets"])
+alerter = Alerter(conf)
+
+buf, buf_lock = [], threading.Lock()
+last_ok = {}          # (iface, role) -> ts of last good reply; role = "gateway" | "internet"
+started = {}          # iface -> start ts (grace period)
+
+
+def record(ts, iface, target, rtt, role):
+    with buf_lock:
+        buf.append((ts, iface, target, rtt))
+        if rtt is not None:
+            key = (iface, role)
+            last_ok[key] = max(last_ok.get(key, 0), ts)
+
+
+def ping_worker(iface, target_name):
+    """target_name is an IP or the literal 'gateway' (resolved each restart)."""
+    role = "gateway" if target_name == "gateway" else "internet"
+    while True:
+        target = iface_gateway(iface) if role == "gateway" else target_name
+        if not target:
+            record(time.time(), iface, "gateway", None, role)
+            time.sleep(1)
+            continue
+        label = "gateway" if role == "gateway" else target
+        proc = subprocess.Popen(
+            ["ping", "-n", "-D", "-O", "-i", "1", "-W", "1", "-I", iface, target],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        t_restart = time.time() + 300 if role == "gateway" else None
+        for line in proc.stdout:
+            m = REPLY.match(line)
+            if m:
+                record(float(m.group(1)), iface, label, float(m.group(3)), role)
+            else:
+                m = NOANSWER.match(line)
+                if m:
+                    record(float(m.group(1)), iface, label, None, role)
+                elif "unreachable" in line.lower():
+                    record(time.time(), iface, label, None, role)
+            # re-check the gateway IP every 5 minutes (DHCP may hand out a new one)
+            if t_restart and time.time() > t_restart:
+                if iface_gateway(iface) != target:
+                    proc.kill()
+                    break
+                t_restart = time.time() + 300
+        proc.wait()
+        record(time.time(), iface, label, None, role)
+        time.sleep(1)
+
+
+def flusher():
+    con = connect()
+    while True:
+        time.sleep(2)
+        with buf_lock:
+            rows = buf[:]
+            buf.clear()
+        if rows:
+            con.executemany("INSERT INTO pings VALUES(?,?,?,?)", rows)
+            con.commit()
+
+
+def outage_watcher():
+    """Turns reachability into open/closed events and alerts."""
+    con = connect()
+    open_ev = {}  # (iface, kind) -> (event id, ts_start)
+    while True:
+        time.sleep(1)
+        now = time.time()
+        for iface, t0 in list(started.items()):
+            if now - t0 < 15:  # grace period after start-up
+                continue
+            gw_age = now - last_ok.get((iface, "gateway"), t0)
+            in_age = now - last_ok.get((iface, "internet"), t0)
+            gw_down = gw_age > OUTAGE_S
+            # internet-only outage = gateway answers but no internet target does
+            states = {"gateway_down": gw_down, "internet_down": (in_age > OUTAGE_S) and not gw_down}
+            for kind, down in states.items():
+                key = (iface, kind)
+                if down and key not in open_ev:
+                    role = "gateway" if kind == "gateway_down" else "internet"
+                    ts_start = last_ok.get((iface, role), t0) + 1
+                    cur = con.execute(
+                        "INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
+                        (ts_start, None, kind, iface, ""))
+                    con.commit()
+                    open_ev[key] = (cur.lastrowid, ts_start)
+                elif not down and key in open_ev:
+                    ev_id, ts_start = open_ev.pop(key)
+                    con.execute("UPDATE events SET ts_end=? WHERE id=?", (now, ev_id))
+                    con.commit()
+                    dur = now - ts_start
+                    if dur >= MIN_ALERT_S:
+                        what = "Internet outage" if kind == "internet_down" else "Gateway/router unreachable"
+                        alerter.send(f"{what} on {iface} ({fmt_dur(dur)})",
+                                     f"{fmt_ts(ts_start)} to {fmt_ts(now)}",
+                                     priority="high", tags="rotating_light")
+
+
+def main():
+    # close any events left open by a crash or power loss
+    con = connect()
+    con.execute("UPDATE events SET ts_end=ts_start, detail='monitor restarted during event' "
+                "WHERE ts_end IS NULL AND kind IN ('internet_down','gateway_down')")
+    con.commit()
+    threading.Thread(target=flusher, daemon=True).start()
+    threading.Thread(target=outage_watcher, daemon=True).start()
+    running = set()
+    while True:
+        for iface in active_interfaces(conf):
+            if iface in running:
+                continue
+            running.add(iface)
+            started[iface] = time.time()
+            for t in ["gateway"] + INET_TARGETS:
+                threading.Thread(target=ping_worker, args=(iface, t), daemon=True).start()
+            print(f"monitoring {iface}", file=sys.stderr, flush=True)
+        time.sleep(30)  # picks up wlan0 once Wi-Fi is configured
+
+
+if __name__ == "__main__":
+    main()

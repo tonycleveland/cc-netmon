@@ -1,0 +1,50 @@
+#!/bin/bash
+# Start a fresh test: wipe recorded data and saved Wi-Fi, set customer/job, restart collectors.
+# Usage: sudo ccmon-reset --customer "Jane Smith" --job 1042 [--site "office"]
+#        [--role gateway|satellite] [--peers cc-netmon-b] [--yes] [--keep-wifi]
+# --role/--peers keep their current values when left out.
+set -euo pipefail
+CONF=/etc/ccmon/ccmon.conf; DATA=/var/lib/ccmon
+CUSTOMER=""; JOB=""; SITE=""; ROLE=""; PEERS="__keep__"; YES=0; KEEPWIFI=0
+while [ $# -gt 0 ]; do case "$1" in
+  --customer) CUSTOMER="$2"; shift 2;; --job) JOB="$2"; shift 2;; --site) SITE="$2"; shift 2;;
+  --role) ROLE="$2"; shift 2;; --peers) PEERS="$2"; shift 2;;
+  --yes) YES=1; shift;; --keep-wifi) KEEPWIFI=1; shift;;
+  *) echo "unknown option $1"; exit 2;; esac; done
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+case "$ROLE" in ""|gateway|satellite) ;; *) echo "role must be gateway or satellite"; exit 2;; esac
+PEERS_CLEAN=$(printf %s "$PEERS" | tr -cd 'A-Za-z0-9.,:-')
+if [ $YES = 0 ]; then
+  read -rp "Erase ALL recorded data and start a new test? [y/N] " a; [ "$a" = y ] || exit 1
+  [ -n "$CUSTOMER" ] || read -rp "Customer name: " CUSTOMER
+  [ -n "$JOB" ] || read -rp "Job number: " JOB
+fi
+setval() { # setval section key value  (value sanitized to one line)
+  python3 - "$CONF" "$1" "$2" "$3" <<'PY'
+import configparser, sys
+p, s, k, v = sys.argv[1:]
+c = configparser.ConfigParser(interpolation=None); c.read(p)
+c.has_section(s) or c.add_section(s)
+c[s][k] = v.replace("\n", " ").replace("%", "%%")[:120]
+with open(p, "w") as f: c.write(f)
+PY
+}
+systemctl stop ccmon-pinger ccmon-probe
+rm -f "$DATA"/ccmon.db "$DATA"/ccmon.db-wal "$DATA"/ccmon.db-shm
+rm -rf "$DATA"/reports/*
+if [ $KEEPWIFI = 0 ]; then nmcli connection delete ccmon-wifi >/dev/null 2>&1 || true; fi
+[ -n "$ROLE" ] && setval general role "$ROLE"
+[ "$PEERS" != "__keep__" ] && setval general peers "$PEERS_CLEAN"
+setval general customer "${CUSTOMER:-Unassigned}"; setval general job_id "$JOB"; setval general site "$SITE"
+python3 - "$CUSTOMER" "$JOB" <<'PY2'
+import sys, time; sys.path.insert(0, "/opt/ccmon/ccmon")
+from common import connect, meta_set
+con = connect(); meta_set(con, "test_start", time.time())
+meta_set(con, "customer", sys.argv[1]); meta_set(con, "job_id", sys.argv[2])
+PY2
+chgrp ccmon "$DATA"/ccmon.db* 2>/dev/null || true; chmod 664 "$DATA"/ccmon.db* 2>/dev/null || true
+systemctl start ccmon-pinger ccmon-probe
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+R=$(python3 -c "import sys;sys.path.insert(0,'/opt/ccmon/ccmon');from common import load_conf,role;c=load_conf();print(role(c), c['general']['peers'] or '(none)')")
+echo "New test started for '${CUSTOMER:-Unassigned}' job '${JOB}' at $(date)."
+echo "Role / linked unit: $R"

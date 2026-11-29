@@ -1,0 +1,9 @@
+# Dashboard (port 80) only from Tailscale or the Pi itself. SSH stays open on the LAN (key-only).
+table inet ccmon
+delete table inet ccmon
+table inet ccmon {
+  chain input {
+    type filter hook input priority 0; policy accept;
+    tcp dport 80 iifname != { "lo", "tailscale0" } drop
+  }
+}

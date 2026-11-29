@@ -1,0 +1,6 @@
+# Everything runs on a Raspberry Pi (Linux). Force LF so a Windows checkout
+# never turns shell scripts into "bash\r: not found".
+* text=auto eol=lf
+*.png binary
+*.tar.gz binary
+ccmon/static/chart.umd.min.js -diff linguist-vendored

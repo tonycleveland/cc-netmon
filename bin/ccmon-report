@@ -1,0 +1,9 @@
+#!/bin/bash
+# Save the customer report and a raw-data zip to /var/lib/ccmon/reports/
+set -euo pipefail
+OUT=/var/lib/ccmon/reports; mkdir -p "$OUT"; T=$(date +%Y%m%d-%H%M)
+PORT=$(python3 -c "import sys;sys.path.insert(0,'/opt/ccmon/ccmon');from common import load_conf;print(load_conf()['web']['port'])")
+curl -fsS "http://127.0.0.1:$PORT/report" -o "$OUT/report-$T.html"
+curl -fsS "http://127.0.0.1:$PORT/export.zip" -o "$OUT/rawdata-$T.zip"
+echo "Saved $OUT/report-$T.html and $OUT/rawdata-$T.zip"
+echo "Copy to your laptop:  scp cc-netmon:$OUT/*-$T.* ."

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}Network Monitor{% endblock %} · Connected Craftsman</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&family=Open+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--blue9:#094773;--blue6:#1175AE;--orange:#F97613;--paper:#FAF8F3;--ink:#1E2A32;--muted:#5b6770;--line:#e4e0d6;--ok:#1f7a4d;--bad:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "Open Sans",system-ui,sans-serif}
+header{background:#fff;border-bottom:4px solid var(--orange);padding:12px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header img{height:44px}
+header h1{font:700 20px Poppins,sans-serif;color:var(--blue9);margin:0}
+header .meta{color:var(--muted);font-size:13px}
+nav{margin-left:auto;display:flex;gap:14px}
+nav a{color:var(--blue6);font-weight:600;text-decoration:none}
+main{max-width:1150px;margin:0 auto;padding:20px}
+h2{font:600 17px Poppins,sans-serif;color:var(--blue9);margin:28px 0 10px}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+.tile{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px}
+.tile .k{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.tile .v{font:700 24px Poppins,sans-serif;color:var(--blue9)}
+.up{color:var(--ok);font-weight:700}.down{color:var(--bad);font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;color:var(--muted);font-weight:600;border-bottom:2px solid var(--line);padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
+td.num,th.num{text-align:right;font-family:"IBM Plex Mono",monospace}
+.mono{font-family:"IBM Plex Mono",monospace;font-size:13px}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:700;background:#eef4f9;color:var(--blue9)}
+.pill.bad{background:#fbe9e7;color:var(--bad)}
+button,.btn{background:var(--blue9);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}
+input{padding:8px;border:1px solid var(--line);border-radius:6px;width:100%;font:inherit}
+label{font-weight:600;font-size:13px;display:block;margin-top:10px}
+.muted{color:var(--muted)}
+{% block style %}{% endblock %}
+</style></head>
+<body>
+<header>
+  <img src="/static/logo.png" alt="Connected Craftsman">
+  <div><h1>{% block heading %}Network Monitor{% endblock %}</h1>
+  <div class="meta"><span class="pill">{{ unit() }} · {{ roles[role] }}</span> {{ g.customer }}{% if g.job_id %} · Job {{ g.job_id }}{% endif %}{% if g.site %} · {{ g.site }}{% endif %}</div></div>
+  <nav class="noprint"><a href="/">Dashboard</a><a href="/report">Report</a><a href="/export.zip">Raw data</a><a href="/setup">Setup</a></nav>
+</header>
+<main>{% block body %}{% endblock %}</main>
+{% block script %}{% endblock %}
+</body></html>

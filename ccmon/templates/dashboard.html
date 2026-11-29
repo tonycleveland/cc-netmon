@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block body %}
+<div class="grid" id="tiles"><div class="tile"><div class="k">Monitoring since</div><div class="v" style="font-size:17px">{{ fmt_ts(start) }}</div><div class="muted">{{ fmt_dur(now - start) }} so far</div></div></div>
+
+<h2>Latency (average per interval) &nbsp;
+  <select id="hours" onchange="load()"><option value="1">1 hour</option><option value="6" selected>6 hours</option><option value="24">24 hours</option><option value="0">Whole test</option></select></h2>
+<div class="card"><canvas id="lat" height="110"></canvas></div>
+<h2>Packet loss</h2>
+<div class="card"><canvas id="loss" height="70"></canvas></div>
+<div class="grid">
+  <div class="card"><h2 style="margin-top:0">Wi-Fi signal (dBm)</h2><canvas id="wifi" height="140"></canvas></div>
+  <div class="card"><h2 style="margin-top:0">Speed tests &amp; backhaul (Mbps)</h2><canvas id="speed" height="140"></canvas></div>
+</div>
+
+<h2>Recent events</h2>
+<div class="card"><table>
+<tr><th>Start</th><th>Duration</th><th>What happened</th><th>Interface</th><th>Detail</th></tr>
+{% for e in events %}
+<tr><td class="mono">{{ fmt_ts(e.ts_start) }}</td>
+<td class="num">{% if e.ts_end in (None, 0) %}<span class="pill bad">ongoing</span>{% elif e.ts_end > e.ts_start %}{{ fmt_dur(e.ts_end - e.ts_start) }}{% endif %}</td>
+<td>{{ labels.get(e.kind, e.kind) }}</td><td class="mono">{{ e.iface }}</td><td class="mono">{{ e.detail }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">No events yet. That's good news.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}
+{% block script %}
+<script src="/static/chart.umd.min.js"></script>
+<script>
+const PAL=['#094773','#F97613','#1175AE','#6b8e23','#8e44ad','#c0392b','#16a085','#7f8c8d'];
+const tfmt=v=>new Date(v*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const xax={type:'linear',ticks:{callback:tfmt,maxTicksLimit:8}};
+const charts={};
+function draw(id,datasets,yopts={}){
+  if(charts[id]) charts[id].destroy();
+  charts[id]=new Chart(document.getElementById(id),{type:'line',data:{datasets},
+    options:{animation:false,parsing:false,spanGaps:false,interaction:{mode:'nearest',intersect:false},
+      elements:{point:{radius:0}},scales:{x:xax,y:yopts},
+      plugins:{tooltip:{callbacks:{title:i=>tfmt(i[0].parsed.x)}}}}});
+}
+async function load(){
+  const h=document.getElementById('hours').value;
+  const d=await (await fetch('/api/series?hours='+h)).json();
+  const names=Object.keys(d.series);
+  draw('lat',names.map((n,i)=>({label:n,borderColor:PAL[i%8],borderWidth:1.5,
+    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].avg[j]}))})),{title:{display:true,text:'ms'},beginAtZero:true});
+  draw('loss',names.map((n,i)=>({label:n,borderColor:PAL[i%8],borderWidth:1.5,fill:false,
+    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].loss[j]}))})),{title:{display:true,text:'% lost'},min:0,max:100});
+  const aps=[...new Set(d.wifi.map(w=>w.bssid))];
+  draw('wifi',aps.map((a,i)=>({label:'AP '+a,borderColor:PAL[i%8],borderWidth:1.5,
+    data:d.wifi.filter(w=>w.bssid===a).map(w=>({x:w.ts,y:w.signal_dbm}))})));
+  const sif=[...new Set(d.speed.map(s=>s.iface))];
+  draw('speed',sif.flatMap((f,i)=>[
+    {label:f+' down',borderColor:PAL[(2*i)%8],showLine:true,pointRadius:3,data:d.speed.filter(s=>s.iface===f).map(s=>({x:s.ts,y:s.down_mbps}))},
+    {label:f+' up',borderColor:PAL[(2*i+1)%8],showLine:true,pointRadius:3,data:d.speed.filter(s=>s.iface===f).map(s=>({x:s.ts,y:s.up_mbps}))}]),{beginAtZero:true});
+}
+async function status(){
+  const s=await (await fetch('/api/status')).json();
+  const t=document.getElementById('tiles');
+  t.querySelectorAll('.live').forEach(e=>e.remove());
+  for(const [iface,targets] of Object.entries(s.status)){
+    const rows=Object.entries(targets).map(([k,v])=>`<div>${k}: <span class="${v.up?'up':'down'}">${v.up?'UP':'DOWN'}</span> <span class="muted">${v.rtt!=null?v.rtt.toFixed(1)+' ms':''}</span></div>`).join('');
+    t.insertAdjacentHTML('beforeend',`<div class="tile live"><div class="k">${iface==='eth0'?'Wired (eth0)':'Wi-Fi ('+iface+')'}</div>${rows}</div>`);
+  }
+}
+load(); status(); setInterval(status,5000); setInterval(load,60000);
+</script>
+{% endblock %}

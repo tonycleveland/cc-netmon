@@ -1,0 +1,26 @@
+#!/bin/bash
+# Join the customer's Wi-Fi as a second vantage point (power saving off).
+# Usage: sudo ccmon-wifi "SSID"            (prompts for password)
+#        sudo ccmon-wifi --stdin "SSID"    (password on stdin; used by the web setup page)
+#        sudo ccmon-wifi --remove
+set -euo pipefail
+NAME=ccmon-wifi
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+if [ "${1:-}" = "--remove" ]; then nmcli connection delete "$NAME" >/dev/null 2>&1 && echo "Wi-Fi forgotten." || echo "No Wi-Fi was saved."; exit 0; fi
+STDIN=0; if [ "${1:-}" = "--stdin" ]; then STDIN=1; shift; fi
+SSID="${1:?usage: ccmon-wifi SSID}"
+if [ $STDIN = 1 ]; then IFS= read -r PASS || true; else read -rsp "Password for $SSID (blank if open): " PASS; echo; fi
+nmcli connection delete "$NAME" >/dev/null 2>&1 || true
+nmcli radio wifi on
+nmcli connection add type wifi ifname wlan0 con-name "$NAME" ssid "$SSID" \
+  wifi.powersave 2 ipv4.route-metric 600 ipv6.route-metric 600 connection.autoconnect yes >/dev/null
+if [ -n "$PASS" ]; then
+  nmcli connection modify "$NAME" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS"
+fi
+if nmcli --wait 45 connection up "$NAME" >/dev/null 2>&1; then
+  iw dev wlan0 set power_save off 2>/dev/null || true
+  echo "Joined '$SSID'. $(iw dev wlan0 link | grep -E 'Connected|signal|freq' | tr -s ' ' | tr '\n' ' ')"
+  echo "Wi-Fi logging starts within 30 seconds."
+else
+  echo "Could not join '$SSID'. Check the password and that the Pi is in range."; exit 1
+fi

@@ -1,0 +1,125 @@
+# Design notes and decision log
+
+## Goal
+
+Leave a small box on a customer's network for a few days. It should need no
+router changes and no on-site configuration beyond plugging in Ethernet and
+power, be reachable remotely, and produce evidence that says *where* a problem
+is: internet line, main router, mesh backhaul, Wi-Fi coverage, or the device.
+
+Requirements as agreed with the owner (2026-11-29):
+- Remote access: **Tailscale** (outbound only; no port forwarding).
+- Measure: WAN outages and latency, call quality (jitter/loss, DNS, speed),
+  LAN events, and a Wi-Fi vantage point.
+- Results: live dashboard, real-time alerts, customer-ready branded report,
+  raw data export.
+- Usage: **one unit reused across customers** (reset between jobs), later
+  extended to a **two-unit kit** (gateway + satellite).
+
+## Key reasoning (the "why")
+
+- **Remote access fails exactly during an internet outage.** So everything is
+  logged locally first, and outage alerts are sent when the outage *ends*
+  (with start time and length). Live visibility during an outage would need
+  a cellular modem; considered and not built.
+- **One wired unit only sees its own path.** The eero runbook's Track B needs
+  two vantage points. Options: the Pi's own Wi-Fi (can't pick which eero node
+  it joins), or a second Pi wired to a satellite (tests the backhaul directly).
+  Both are supported.
+- **A satellite unit's "router unreachable" is a backhaul drop, not a router
+  reboot**, unless the gateway unit saw the router drop at the same time.
+  That's why roles exist and why the satellite's findings defer to the
+  combined view when units are linked.
+- **Speed tests can cause the call drops being investigated.** Default every
+  2 h, gateway only. Satellite skips internet speed tests (it would measure
+  backhaul + WAN together and duplicate the gateway) and runs an iperf3
+  backhaul test to the gateway unit instead, which isolates the mesh link.
+- **LibreSpeed CLI over Ookla.** Ookla's CLI terms target personal,
+  non-commercial use; this is a paid service. `speedtest-cli` (apt) is the
+  fallback.
+- **Raspberry Pi OS Lite + install script, not a custom pi-gen image.** Easier
+  to maintain and re-run, and the card can be rebuilt from scratch in 30 min.
+  Don't clone a provisioned card to a second Pi: it would share the Tailscale
+  identity. Run the installer on each.
+- **Outage detection = "seconds since last good reply"** per role target, not
+  per-packet counting. A crashed `ping`, a dead link and real loss all look the
+  same, which is what we want. Threshold `outage_seconds = 3`, 15 s grace at start.
+- **ARP flux.** eth0 and wlan0 are on the same subnet, so replies for the Wi-Fi
+  IP can arrive on the cable and corrupt Wi-Fi data. `etc/90-ccmon.conf` sets
+  `arp_ignore=1`, `arp_announce=2`, `rp_filter=2`.
+- **Wi-Fi power save off** (`wifi.powersave 2`, `iw set power_save off`);
+  otherwise it adds fake latency spikes.
+- **Dashboard only over Tailscale.** The customer's LAN can't browse it. SSH
+  stays open on the LAN (key-only) for on-site recovery.
+- **ntfy topics are public by name.** Installer generates a random one; alert
+  titles use the unit name, role and job number, not the customer's name.
+- **Clock.** Pi 5 has no RTC battery by default; a boot without internet gives
+  wrong timestamps until NTP syncs. Recommended: Pi RTC battery (~$5).
+- **Consent.** Written customer authorization before leaving the device;
+  suggested wording is in README.md.
+
+## Data model (SQLite, `/var/lib/ccmon/ccmon.db`)
+
+| table | contents |
+|---|---|
+| pings | ts, iface, target (`gateway` / IP), rtt_ms (NULL = lost). ~40 MB/day with Wi-Fi on |
+| events | id, ts_start, ts_end, kind, iface, detail |
+| speedtests | ts, iface, down/up Mbps, ping, jitter, server, error |
+| backhaul | ts, peer, peer_ip, to/from peer Mbps, retransmits, error |
+| dns | ts, iface, name, server, ms (NULL = failed) |
+| wifi | ts, ssid, bssid, signal_dbm, freq, tx_mbps |
+| devices | mac, ip, vendor, first/last seen |
+| meta | test_start, customer, job_id, cached `peer_ip:<peer>` |
+
+## Two-unit linking
+
+`[general] peers = cc-netmon-b` (Tailscale MagicDNS name). Each unit exposes
+`/api/info` and `/api/outages?since=`. The report fetches the peer live at
+render time (no copy is stored), clusters overlapping eth0 outages (5 s slack)
+from both units, and classifies each incident:
+
+| Gateway unit (A) | Satellite unit (B) | verdict |
+|---|---|---|
+| gateway_down or link_down | any | main router rebooted/hung |
+| internet_down | any outage | internet line (Priority 0) |
+| internet_down | clean | internet line, seen at router only |
+| clean | gateway_down / link_down | satellite backhaul (Priority 1) |
+| clean | internet_down | satellite-only internet loss (unusual) |
+
+The satellite caches the gateway unit's LAN IP so the backhaul test still runs
+while Tailscale is down.
+
+## Known limits / not verified
+
+- Only tested against simulated data (`tools/simulate.py`). Not yet run on
+  real Pi hardware as of 2026-11-29: ping/iw/nmcli/arp-scan/iperf3/LibreSpeed
+  parsing, Tailscale and the firewall still need a bench test (unplug the
+  cable a few times; check backhaul figures appear on a satellite unit).
+- Combined view needs the peer online at report time.
+- Device list double-counts phones using random MAC addresses.
+- `configparser` rewrites drop comments in `/etc/ccmon/ccmon.conf` after
+  `ccmon-reset` runs.
+- Logo file (`logohorizontaltransparent.png`) still shows the deprecated
+  tagline "Home Technology Services"; swap when an updated logo exists.
+
+- Report thresholds (loss > 1%, jitter > 30 ms) are looser than the runbook's
+  Teams targets (< 0.1% loss, < 15 ms jitter per 15 s window). See
+  `docs/reference/runbook-summary.md`.
+
+## Ideas not built
+
+- Cellular (LTE) backup for live access during outages.
+- Storing the peer's data at report time so a combined report survives
+  after a unit is collected.
+- More than two units / a hub view.
+- Auto-generated PDF instead of browser print-to-PDF.
+
+## Decision log
+
+- 2026-11-29: v0.1. Single-unit design (Tailscale, ntfy, Flask + Chart.js,
+  SQLite, LibreSpeed, arp-scan, Wi-Fi vantage point, branded report).
+- 2026-11-29: v0.2. Roles (gateway/satellite) with role-based test defaults,
+  iperf3 backhaul test, combined two-unit report, unit name in alerts,
+  randomized heavy-test scheduling.
+- 2026-11-29: Moved to git repo `cc-netmon`; added this file and
+  the simulation/regression harness.

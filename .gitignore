@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+dist/
+*.db
+*.db-wal
+*.db-shm
+.sim/

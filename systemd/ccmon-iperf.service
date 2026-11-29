@@ -1,0 +1,10 @@
+[Unit]
+Description=ccmon iperf3 server (target for the satellite unit's backhaul test)
+After=network.target
+[Service]
+User=ccmon
+ExecStart=/usr/bin/iperf3 --server --port 5201
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
