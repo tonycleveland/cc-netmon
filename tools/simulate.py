@@ -86,10 +86,17 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
                     (start + 40 * 900 + 30, start + 40 * 900 + 30, "dhcp_multi_server", "eth0",
                      "192.168.4.1 (aa:bb:cc:00:00:01) offered 192.168.4.20, router 192.168.4.1; "
                      "192.168.1.1 (dd:ee:ff:00:00:01) offered 192.168.1.50, router 192.168.1.1"))
+    if role == "gateway":
+        con.executemany("INSERT INTO devices VALUES(?,?,?,?,?)",
+                        [(m, ip, v, start, now) for m, ip, v in (
+                            ("aa:bb:cc:00:00:01", "192.168.4.1", "eero inc."),
+                            ("dd:ee:ff:00:00:01", "192.168.1.1", "ARRIS Group, Inc."),
+                            ("10:20:30:40:50:60", "192.168.4.31", "Apple, Inc."),
+                            ("10:20:30:40:50:61", "192.168.4.32", "Dell Inc."))])
     for k in range(3):
         con.execute("INSERT INTO leases VALUES(?,?,?,?,?,?)",
-                    (start + 60 + k * 43200, "eth0", "192.168.4.1", "192.168.4.20", 86400,
-                     start + 60 + k * 43200 + 86400))
+                    (start + 60 + k * 41000, "eth0", "192.168.4.1", "192.168.4.20", 86400,
+                     start + 60 + k * 41000 + 86400))
     down = [(start + a, start + b) for a, b, k, i in events if k == "gateway_down"]
     con.executemany("INSERT INTO arp VALUES(?,?,?,?,?)",
                     [(t, "eth0", "192.168.4.1",
@@ -124,7 +131,7 @@ def main():
         env = dict(os.environ, CCMON_DATA=d, CCMON_CONF=os.path.join(d, "ccmon.conf"))
         procs.append(subprocess.Popen([sys.executable, "web.py"], cwd=APP, env=env))
     time.sleep(2.5)
-    pages = ["/", "/report", "/setup", "/api/info", "/api/status", "/api/series?hours=0",
+    pages = ["/", "/report", "/setup", "/api/info", "/api/status", "/api/network", "/api/series?hours=0",
              "/api/outages?since=0", "/export.zip"]
     ok = True
     try:

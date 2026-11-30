@@ -2,6 +2,7 @@
 import csv
 import io
 import os
+import re
 import statistics
 import subprocess
 import time
@@ -9,8 +10,9 @@ import zipfile
 
 from flask import Flask, Response, jsonify, redirect, render_template, request
 
-from common import (EVENT_LABELS, ROLES, app_version, arp_state, connect, csv_list, fetch_peer, fmt_dur,
-                    fmt_ts, iface_ipv4, jitter, load_conf, meta_get, role, unit_name)
+from common import (EVENT_LABELS, ROLES, active_interfaces, app_version, arp_state, connect,
+                    csv_list, fetch_peer, fmt_dur, fmt_ts, iface_gateway, iface_ipv4, jitter,
+                    load_conf, meta_get, role, run, unit_name)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, template_folder=os.path.join(BASE, "templates"),
@@ -58,6 +60,59 @@ def api_status():
     open_ev = [dict(e) for e in con.execute(
         "SELECT * FROM events WHERE (ts_end IS NULL OR ts_end=0) AND kind IN (?,?,?)", OUTAGE_KINDS)]
     return jsonify(status=out, open_events=open_ev, now=now)
+
+
+@app.route("/api/network")
+def api_network():
+    """Router, DHCP, DNS, lease and Wi-Fi details for the dashboard's Network panel.
+    Live values come from `ip`/`nmcli`; the rest from what the probes recorded."""
+    con, conf, now = db(), load_conf(), time.time()
+    start = window(con)[0]
+    ifaces = list(dict.fromkeys(active_interfaces(conf) + [r[0] for r in con.execute(
+        "SELECT DISTINCT iface FROM pings WHERE ts>?", (now - 300,))]))
+    vendor = lambda mac: (con.execute("SELECT vendor FROM devices WHERE mac=?", (mac,)).fetchone()
+                          or [""])[0] if mac else ""
+    out = []
+    for iface in ifaces:
+        ip, prefix = iface_ipv4(iface)
+        arp = con.execute("SELECT ts, target, ms, macs FROM arp WHERE iface=? ORDER BY ts DESC LIMIT 1",
+                          (iface,)).fetchone()
+        gw = iface_gateway(iface) or (arp["target"] if arp else None)
+        macs = csv_list(arp["macs"]) if arp and arp["macs"] else []
+        if not macs and gw:
+            m = re.search(r"lladdr ([0-9a-f:]{17})", run(["ip", "neigh", "show", gw, "dev", iface])[1])
+            macs = [m.group(1)] if m else []
+        _, dns_out, _ = run(["nmcli", "-g", "IP4.DNS", "device", "show", iface])
+        dns = [x for x in dns_out.replace("|", "\n").split() if x]
+        if not dns:
+            r = con.execute("SELECT server FROM dns WHERE iface=? ORDER BY ts DESC LIMIT 1",
+                            (iface,)).fetchone()
+            dns = [r[0]] if r else []
+        lease = con.execute("SELECT ts, server, ip, lease_s, expiry FROM leases WHERE iface=? "
+                            "ORDER BY ts DESC LIMIT 1", (iface,)).fetchone()
+        wifi = con.execute("SELECT ts, ssid, bssid, signal_dbm, freq_mhz, tx_mbps FROM wifi "
+                           "ORDER BY ts DESC LIMIT 1").fetchone() if iface.startswith("wl") else None
+        out.append({
+            "iface": iface, "ip": ip, "prefix": prefix, "dns": dns,
+            "router": gw, "router_macs": [{"mac": m, "vendor": vendor(m)} for m in macs],
+            "router_arp": dict(arp) if arp else None,
+            "lease": dict(lease) if lease else None,
+            "wifi": dict(wifi) if wifi else None})
+    last = con.execute("SELECT MAX(ts) FROM dhcp").fetchone()[0]
+    dhcp = None
+    if last:
+        rows = [dict(r) for r in con.execute(
+            "SELECT server, server_mac, offered_ip, router, dns, lease_s, ms, error FROM dhcp "
+            "WHERE ts=?", (last,))]
+        for r in rows:
+            r["vendor"] = vendor(r["server_mac"])
+        seen = [r[0] for r in con.execute("SELECT DISTINCT server FROM dhcp WHERE ts>=? AND "
+                                          "server IS NOT NULL ORDER BY server", (start,))]
+        dhcp = {"ts": last, "offers": [r for r in rows if not r["error"]], "seen": seen}
+    ts_ip = run(["tailscale", "ip", "-4"], timeout=5)[1].split()
+    return jsonify(ifaces=out, dhcp=dhcp, now=now, role=role(conf),
+                   devices=con.execute("SELECT COUNT(*) FROM devices").fetchone()[0],
+                   tailscale=ts_ip[0] if ts_ip else None)
 
 
 @app.route("/api/series")

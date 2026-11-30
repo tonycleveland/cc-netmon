@@ -44,6 +44,12 @@
 - The running version shows at the bottom of the dashboard and setup page, in
   `ccmon-status`, and in `/api/info`. The installer now keeps the bundle's `VERSION`
   file (`/opt/ccmon/VERSION`); before, it was left in the unpacked folder only.
+- Dashboard **Network** panel (new `/api/network`, refreshes every 30 s): per
+  connection the unit's IP, router IP / MAC / maker and ARP status, DNS servers,
+  address lease (server, length, last and next renewal) and Wi-Fi SSID / AP / band /
+  signal; the DHCP servers from the last check and all seen this test; devices
+  seen; Tailscale address. All values are HTML-escaped. Simulator seeds a device list
+  and `--check` covers `/api/network`.
 
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.

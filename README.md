@@ -259,6 +259,13 @@ restarts the monitor with them. Set the form like this:
   match.
 
 While it runs: watch `http://cc-netmon-1/` (and `-2`) and your phone alerts.
+The dashboard's **Network** panel shows, for each connection, the unit's IP,
+the router (address, hardware ID and maker, and whether it's answering), DNS
+servers, the address lease (from which DHCP server, how long, next renewal)
+and Wi-Fi network / access point / signal. It also shows which DHCP server(s)
+answered the last check and every one seen during the test, the number of
+devices on the network, and the unit's Tailscale address. It refreshes every
+30 seconds.
 On pickup: open `http://cc-netmon-1/report` → *Print / save as PDF*. Raw CSVs
 are at `/export.zip`. Then run **Erase & start new test** so no customer data
 leaves with the device.

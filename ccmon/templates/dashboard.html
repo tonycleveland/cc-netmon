@@ -4,10 +4,19 @@
 .chart{position:relative;height:260px}
 .chart.short{height:170px}
 .chart.mid{height:220px}
+.kv{padding:5px 0;border-bottom:1px dashed var(--line)}
+.kv:last-child{border-bottom:0}
+.kv>span{display:block;color:var(--muted);font-size:12px}
+.kv>b{display:block;font-weight:600;overflow-wrap:anywhere}
+.kv .sub{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.tile h3{font:600 15px Poppins,sans-serif;color:var(--blue9);margin:0 0 6px}
 @media (max-width:600px){.chart{height:240px}.chart.short{height:190px}.chart.mid{height:220px}}
 {% endblock %}
 {% block body %}
 <div class="grid" id="tiles"><div class="tile"><div class="k">Monitoring since</div><div class="v" style="font-size:17px">{{ fmt_ts(start) }}</div><div class="muted">{{ fmt_dur(now - start) }} so far</div></div></div>
+
+<h2>Network</h2>
+<div class="grid" id="net"><div class="tile muted">Loading…</div></div>
 
 <h2>Latency, ms (average per interval) &nbsp;
   <select id="hours" onchange="load()"><option value="1">1 hour</option><option value="6" selected>6 hours</option><option value="24">24 hours</option><option value="0">Whole test</option></select></h2>
@@ -67,6 +76,53 @@ async function load(){
     {label:f+' down',borderColor:PAL[(2*i)%8],showLine:true,pointRadius:3,data:d.speed.filter(s=>s.iface===f).map(s=>({x:s.ts,y:s.down_mbps}))},
     {label:f+' up',borderColor:PAL[(2*i+1)%8],showLine:true,pointRadius:3,data:d.speed.filter(s=>s.iface===f).map(s=>({x:s.ts,y:s.up_mbps}))}]),{beginAtZero:true});
 }
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mono=v=>`<span class="mono">${esc(v)}</span>`;
+const kv=(k,v)=>v?`<div class="kv"><span>${k}</span><b>${v}</b></div>`:'';
+const ago=t=>{const s=Date.now()/1000-t;return s<5?'just now':s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':s<129600?(s/3600).toFixed(1)+' h ago':(s/86400).toFixed(1)+' days ago';};
+const dur=s=>s>=86400?(+(s/86400).toFixed(1))+' day'+(s>=172800?'s':''):s>=3600?(+(s/3600).toFixed(1))+' h':Math.round(s/60)+' min';
+const band=f=>!f?'':f>=5925?'6 GHz':f>=4900?'5 GHz':'2.4 GHz';
+const hw=list=>list.map(m=>mono(m.mac)+(m.vendor?`<span class="sub">${esc(m.vendor)}</span>`:'')).join('');
+async function network(){
+  const n=await (await fetch('/api/network')).json();
+  const now=n.now, cards=[];
+  for(const i of n.ifaces){
+    const wl=i.iface.startsWith('wl'), a=i.router_arp, l=i.lease, w=i.wifi;
+    let arp='';
+    if(a) arp=(a.ms!=null?`<span class="up">answering</span> in ${a.ms.toFixed(1)} ms`:'<span class="down">not answering</span>')+`<span class="sub">checked ${ago(a.ts)}</span>`;
+    let lease='';
+    if(l){
+      const t1=l.expiry-l.lease_s/2;
+      const next=now>l.expiry?'<span class="down">expired</span>':now>t1?'renewal due now':'next renewal in '+dur(t1-now);
+      lease=`from ${mono(l.server)} · ${dur(l.lease_s)}<span class="sub">renewed ${ago(l.ts)} · ${next}</span>`;
+    }
+    cards.push(`<div class="tile"><h3>${wl?'Wi-Fi':'Wired'} (${esc(i.iface)})</h3>
+      ${kv('This unit',i.ip?mono(i.ip+'/'+i.prefix):'<span class="down">no address</span>')}
+      ${kv('Router',i.router?mono(i.router):'<span class="down">none</span>')}
+      ${kv('Router hardware',i.router_macs.length?hw(i.router_macs)+(i.router_macs.length>1?' <span class="pill bad">'+i.router_macs.length+' devices answering</span>':''):'')}
+      ${kv('Router check (ARP)',arp)}
+      ${kv('DNS servers',i.dns.map(mono).join('<br>'))}
+      ${kv('Address lease (DHCP)',lease)}
+      ${w?kv('Wi-Fi network',esc(w.ssid))+kv('Access point',mono(w.bssid)+` <span class="muted">${band(w.freq_mhz)}</span>`)+kv('Signal',`${w.signal_dbm!=null?Math.round(w.signal_dbm):'?'} dBm<span class="sub">measured ${ago(w.ts)}</span>`):''}
+    </div>`);
+  }
+  const d=n.dhcp;
+  if(d){
+    const offers=d.offers.map(o=>`<div style="margin-bottom:4px">${mono(o.server)}${o.vendor?' <span class="muted">'+esc(o.vendor)+'</span>':''}<span class="sub">answered in ${Math.round(o.ms)} ms · offers router ${esc(o.router)}, DNS ${esc(o.dns)}${o.lease_s?', lease '+dur(o.lease_s):''}</span></div>`).join('');
+    cards.push(`<div class="tile"><h3>Address server (DHCP)</h3>
+      ${kv('Last check',ago(d.ts))}
+      ${kv(d.offers.length>1?'<span class="down">Servers answering</span>':'Server answering',offers||'<span class="down">none answered</span>')}
+      ${kv('Seen during this test',d.seen.map(mono).join('<br>')+(d.seen.length>1?' <span class="pill bad">'+d.seen.length+' servers</span>':''))}
+    </div>`);
+  }
+  cards.push(`<div class="tile"><h3>This network</h3>
+    ${n.role==='gateway'?kv('Devices seen',n.devices):''}
+    ${kv('Remote access (Tailscale)',n.tailscale?mono(n.tailscale):'<span class="muted">not connected</span>')}
+    ${d||n.role!=='gateway'?'':kv('Address server (DHCP)','<span class="muted">first check runs a few minutes after start</span>')}
+    ${n.role!=='gateway'?kv('Address server (DHCP)','<span class="muted">checked by the router unit</span>'):''}
+  </div>`);
+  document.getElementById('net').innerHTML=cards.join('');
+}
 async function status(){
   const s=await (await fetch('/api/status')).json();
   const t=document.getElementById('tiles');
@@ -76,7 +132,7 @@ async function status(){
     t.insertAdjacentHTML('beforeend',`<div class="tile live"><div class="k">${iface==='eth0'?'Wired (eth0)':'Wi-Fi ('+iface+')'}</div>${rows}</div>`);
   }
 }
-load(); status(); setInterval(status,5000); setInterval(load,60000);
+load(); status(); network(); setInterval(status,5000); setInterval(load,60000); setInterval(network,30000);
 PHONE.addEventListener('change',load);
 </script>
 {% endblock %}
