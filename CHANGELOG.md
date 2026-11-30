@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- README: "Finding the alert topic later" explains how to read the ntfy topic from
+  `/etc/ccmon/ccmon.conf` after install, subscribe on a phone, and change it.
+
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.
   Probe intervals default to `auto` and follow the role.

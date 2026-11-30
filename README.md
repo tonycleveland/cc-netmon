@@ -76,7 +76,8 @@ reader, an Ethernet cable into your own router, and a free Tailscale account.
    ```
    For a two-unit kit add `--hostname`, `--role` and `--peers` (see Roles).
    At the end it prints your **ntfy alert topic**. Install the ntfy app on your
-   phone and subscribe to it.
+   phone and subscribe to it (see *Finding the alert topic later* if you
+   missed it).
 5. **Tailscale admin console → Machines → cc-netmon → Disable key expiry.**
    If you skip this, remote access quietly stops after about 180 days.
 6. `sudo reboot`. Then from your phone or laptop (Tailscale on) open
@@ -85,6 +86,30 @@ reader, an Ethernet cable into your own router, and a free Tailscale account.
    the card (Win32 Disk Imager on Windows, `dd` on Mac). Restore it only to
    this same Pi. For a second unit, run the installer fresh so it gets its
    own Tailscale identity. A cloned card would show up as the same machine.
+
+### Finding the alert topic later
+
+If the installer's closing message scrolled away, or you're setting up a new
+phone, read the topic from the Pi's settings file (over `ssh cc-netmon`):
+
+```
+grep ntfy_topic /etc/ccmon/ccmon.conf
+```
+
+It prints something like `ntfy_topic = cc-netmon-ab12cd34ef`. The part after
+`=` is the topic. Then on your phone:
+
+1. Install **ntfy** (App Store or Google Play).
+2. Tap **+** (Subscribe to topic), type the topic exactly, leave the server
+   as `ntfy.sh`, and tap **Subscribe**.
+
+To check alerts from a laptop instead, open `https://ntfy.sh/<topic>` in a
+browser. On a two-unit kit both units use the same topic, so one subscription
+covers both. Re-running `install.sh` keeps the existing topic.
+
+To change the topic, edit that line in `/etc/ccmon/ccmon.conf` with
+`sudo nano`, then run `sudo systemctl restart ccmon-pinger ccmon-probe` and
+subscribe to the new name. On a two-unit kit, change it on both.
 
 ## Each job
 
