@@ -20,6 +20,12 @@
 - Docs and examples use the unit names `cc-netmon-1` and `cc-netmon-2`. README gains
   "Renaming a unit" (fix a wrong or duplicate name without losing data).
 - `ccmon-report` prints the unit's real name in its `scp` hint.
+- Alerts explain themselves: the message body now says what happened, on which
+  connection, when, and the likely cause (internet line vs router vs mesh backhaul vs
+  Wi-Fi), instead of only a time window. Titles are short ("cc-netmon-1: Internet
+  outage, 1m 35s"). Router-change and IP-conflict alerts got plain wording too.
+  Tapping an alert opens the unit's dashboard. Alerts are published to ntfy as JSON,
+  so any character in a title is safe. README gains "What the alerts mean".
 
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.

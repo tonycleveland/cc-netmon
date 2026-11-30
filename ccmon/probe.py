@@ -6,9 +6,9 @@ import re
 import shutil
 import time
 
-from common import (Alerter, active_interfaces, connect, csv_list, fetch_peer,
-                    iface_gateway, iface_ipv4, load_conf, meta_get, meta_set,
-                    probe_setting, run)
+from common import (Alerter, active_interfaces, connect, csv_list, fetch_peer, fmt_ts,
+                    iface_gateway, iface_ipv4, iface_label, load_conf, meta_get,
+                    meta_set, probe_setting, run)
 
 conf = load_conf()
 P = conf["probe"]
@@ -16,13 +16,29 @@ alerter = Alerter(conf)
 con = connect()
 
 
-def event(kind, iface, detail, ts_end=None, alert=None):
+# Alerts for state changes: (title, plain explanation). Others are logged only.
+CHANGE_ALERTS = {
+    "gateway_change": ("The network's router changed",
+                       "The monitor is now getting its connection from a different router "
+                       "address. Someone may have added or swapped a router, or the "
+                       "network was reset."),
+    "gateway_mac_change": ("Router hardware changed",
+                           "The router address stayed the same but a different device is "
+                           "answering for it. The router may have been replaced, or two "
+                           "devices are acting as the router."),
+}
+
+
+def event(kind, iface, detail, ts_end=None, alert=None, why=""):
     now = time.time()
     con.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
                 (now, ts_end if ts_end is not None else now, kind, iface, detail))
     con.commit()
+    if isinstance(alert, tuple):
+        alert, why = alert
     if alert:
-        alerter.send(alert, detail)
+        alerter.send(alert, f"{why}\nAt {fmt_ts(now)} on the {iface_label(iface)}. "
+                            f"Detail: {detail}".strip())
 
 
 # ---------------------------------------------------------------- state
@@ -77,8 +93,7 @@ def check_state():
                           ("gw_mac", "gateway_mac_change"), ("dns", "dns_change")):
             if old[key] and st[key] and old[key] != st[key]:
                 event(kind, iface, f"{old[key]} -> {st[key]}",
-                      alert=f"{kind.replace('_', ' ')} on {iface}"
-                      if kind in ("gateway_change", "gateway_mac_change") else None)
+                      alert=CHANGE_ALERTS.get(kind))
         if iface.startswith("wl") and old.get("bssid") and st.get("bssid") \
                 and old["bssid"] != st["bssid"]:
             event("wifi_roam", iface, f"{old['bssid']} -> {st['bssid']}")
@@ -174,7 +189,10 @@ def check_lan():
     for ip, macs in seen.items():
         if len(macs) > 1:
             event("ip_conflict", iface, f"{ip} answered by {', '.join(sorted(macs))}",
-                  alert=f"IP address conflict at {ip}")
+                  alert="Two devices share one IP address",
+                  why=(f"More than one device answered for {ip}. That can cause random "
+                       "drops for those devices. Often a device with a fixed IP, or a "
+                       "second router handing out addresses."))
     con.commit()
 
 

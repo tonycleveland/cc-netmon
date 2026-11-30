@@ -130,6 +130,25 @@ To change the topic, edit that line in `/etc/ccmon/ccmon.conf` with
 `sudo nano`, then run `sudo systemctl restart ccmon-pinger ccmon-probe` and
 subscribe to the new name. On a two-unit kit, change it on both.
 
+### What the alerts mean
+
+Every alert starts with the unit's name and says what happened, when, and
+the likely cause. Tap it to open that unit's dashboard (Tailscale on).
+Outage alerts arrive when the outage **ends**, because during an internet
+outage the Pi can't send anything.
+
+| Alert | What it means |
+|---|---|
+| **Internet outage** | The router answered but the internet didn't. Likely the internet line, modem or ISP. |
+| **Lost the main router** (router unit, wired) | The router itself rebooted, froze or lost power. |
+| **Lost the main router** (satellite unit, wired) | The mesh link between that satellite and the main router dropped. If the router unit sent the same alert at the same time, the router went down instead. |
+| **Lost the main router** (Wi-Fi) | Wi-Fi coverage or access-point problem, if the wired connection stayed fine. |
+| **The network's router changed** / **Router hardware changed** | A router was added, swapped or reset, or two devices are acting as the router. |
+| **Two devices share one IP address** | Can cause random drops for those devices. Often a fixed-IP device or a second router. |
+
+Outages shorter than `min_outage_seconds` (10 s by default) are logged but
+don't send an alert.
+
 ## Updating to a new version
 
 Do this **between jobs**. The installer starts a fresh test, so anything

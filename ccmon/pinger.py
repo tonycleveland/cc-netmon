@@ -11,7 +11,7 @@ import threading
 import time
 
 from common import (Alerter, active_interfaces, connect, csv_list, fmt_dur,
-                    fmt_ts, iface_gateway, load_conf)
+                    fmt_span, iface_gateway, iface_label, load_conf, role)
 
 REPLY = re.compile(r"^\[(\d+\.\d+)\].*icmp_seq=(\d+).*time=([\d.]+) ms")
 NOANSWER = re.compile(r"^\[(\d+\.\d+)\] no answer yet for icmp_seq=(\d+)")
@@ -21,6 +21,32 @@ OUTAGE_S = float(conf["ping"]["outage_seconds"])
 MIN_ALERT_S = float(conf["alerts"]["min_outage_seconds"])
 INET_TARGETS = csv_list(conf["ping"]["targets"])
 alerter = Alerter(conf)
+UNIT_ROLE = role(conf)
+
+
+def outage_alert(kind, iface, ts_start, ts_end):
+    """Title + self-explanatory body for an outage that just ended."""
+    dur, where = fmt_dur(ts_end - ts_start), iface_label(iface)
+    wifi = not iface.startswith("eth")
+    if kind == "internet_down":
+        title = f"Internet outage, {dur}"
+        what = f"The internet was down for {dur} on the {where}."
+        why = ("The router was still answering, so the problem is most likely the "
+               "internet line, modem or ISP.")
+    else:
+        title = f"Lost the main router, {dur}"
+        what = f"The monitor couldn't reach the main router for {dur} on the {where}."
+        if wifi:
+            why = ("If the wired connection stayed fine, this is a Wi-Fi coverage or "
+                   "access-point problem, not the router.")
+        elif UNIT_ROLE == "satellite":
+            why = ("This unit is at a mesh satellite, so the link between the satellite "
+                   "and the main router (backhaul) most likely dropped. If the router "
+                   "unit sent the same alert, the router itself went down instead.")
+        else:
+            why = ("The router itself most likely rebooted or froze, or lost power. "
+                   "Check its event history.")
+    return title, f"{what}\n{fmt_span(ts_start, ts_end)}.\n{why}"
 
 buf, buf_lock = [], threading.Lock()
 last_ok = {}          # (iface, role) -> ts of last good reply; role = "gateway" | "internet"
@@ -113,10 +139,8 @@ def outage_watcher():
                     con.commit()
                     dur = now - ts_start
                     if dur >= MIN_ALERT_S:
-                        what = "Internet outage" if kind == "internet_down" else "Gateway/router unreachable"
-                        alerter.send(f"{what} on {iface} ({fmt_dur(dur)})",
-                                     f"{fmt_ts(ts_start)} to {fmt_ts(now)}",
-                                     priority="high", tags="rotating_light")
+                        title, body = outage_alert(kind, iface, ts_start, now)
+                        alerter.send(title, body, priority="high", tags="rotating_light")
 
 
 def main():

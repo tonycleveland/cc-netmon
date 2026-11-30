@@ -183,15 +183,35 @@ def fmt_ts(ts):
     return time.strftime("%a %b %d %I:%M:%S %p", time.localtime(ts)) if ts else ""
 
 
+def iface_label(iface):
+    """Plain name for an interface, for alerts."""
+    return "wired connection" if iface.startswith("eth") else "Wi-Fi connection"
+
+
+def fmt_span(t0, t1):
+    """'Sun Nov 29 11:42:58 AM to 11:44:33 AM' (date shown once when same day)."""
+    same_day = time.strftime("%x", time.localtime(t0)) == time.strftime("%x", time.localtime(t1))
+    end = time.strftime("%I:%M:%S %p", time.localtime(t1)) if same_day else fmt_ts(t1)
+    return f"{fmt_ts(t0)} to {end}"
+
+
 class Alerter:
-    """Sends ntfy push alerts; queues them while the internet is down."""
+    """Sends ntfy push alerts; queues them while the internet is down.
+
+    Published as JSON (not HTTP headers) so titles can hold any character.
+    The message body always says what happened on its own, because some phone
+    notification views show only the body or cut the title short.
+    """
+    PRIORITY = {"min": 1, "low": 2, "default": 3, "high": 4, "max": 5}
 
     def __init__(self, conf):
         a = conf["alerts"]
         self.url = a["ntfy_url"].rstrip("/")
         self.topic = a["ntfy_topic"].strip()
         g = conf["general"]
-        self.label = f"{unit_name()} ({role(conf)}) · {g['job_id'] or g['customer']}"
+        self.unit = unit_name()
+        job = f"Job {g['job_id']}" if g["job_id"] else g["customer"]
+        self.footer = f"Unit {self.unit} ({ROLES[role(conf)].lower()}) · {job}"
         self.queue = []
         self.lock = threading.Lock()
         if self.topic:
@@ -201,7 +221,7 @@ class Alerter:
         if not self.topic:
             return
         with self.lock:
-            self.queue.append((f"[{self.label}] {title}", body, priority, tags, time.time()))
+            self.queue.append((f"{self.unit}: {title}", body, priority, tags, time.time()))
 
     def _loop(self):
         while True:
@@ -210,10 +230,12 @@ class Alerter:
             for item in pending:
                 title, body, prio, tags, queued = item
                 if time.time() - queued > 60:
-                    body += f"\n(delayed alert, queued {fmt_ts(queued)})"
-                req = urllib.request.Request(
-                    f"{self.url}/{self.topic}", data=body.encode(),
-                    headers={"Title": title, "Priority": prio, "Tags": tags})
+                    body += f"\n(Sent late: the monitor couldn't reach the internet at {fmt_ts(queued)}.)"
+                msg = {"topic": self.topic, "title": title, "message": f"{body}\n\n{self.footer}",
+                       "priority": self.PRIORITY.get(prio, 3), "tags": csv_list(tags),
+                       "click": f"http://{self.unit}/"}
+                req = urllib.request.Request(self.url, data=json.dumps(msg).encode(),
+                                             headers={"Content-Type": "application/json"})
                 try:
                     urllib.request.urlopen(req, timeout=10).read()
                     with self.lock:
