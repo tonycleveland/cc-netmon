@@ -120,12 +120,16 @@ def main():
             os.makedirs(args.shots, exist_ok=True)
             with sync_playwright() as pw:
                 b = pw.chromium.launch()
-                pg = b.new_page(viewport={"width": 1200, "height": 900})
-                for port, unit in ((8101, "gateway"), (8102, "satellite")):
-                    for p, n in (("/", "dashboard"), ("/report", "report"), ("/setup", "setup")):
-                        pg.goto(f"http://127.0.0.1:{port}{p}")
-                        pg.wait_for_timeout(1500)
-                        pg.screenshot(path=os.path.join(args.shots, f"{unit}-{n}.png"), full_page=True)
+                desktop = b.new_page(viewport={"width": 1200, "height": 900})
+                phone = b.new_page(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                                   is_mobile=True, has_touch=True)
+                for pg, suffix in ((desktop, ""), (phone, "-phone")):
+                    for port, unit in ((8101, "gateway"), (8102, "satellite")):
+                        for p, n in (("/", "dashboard"), ("/report", "report"), ("/setup", "setup")):
+                            pg.goto(f"http://127.0.0.1:{port}{p}")
+                            pg.wait_for_timeout(1500)
+                            pg.screenshot(path=os.path.join(args.shots, f"{unit}-{n}{suffix}.png"),
+                                          full_page=True)
                 b.close()
             print(f"screenshots in {args.shots}")
         if args.check:

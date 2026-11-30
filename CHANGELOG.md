@@ -6,6 +6,11 @@
 - README: what the installer sets (unit name, topic, Tailscale) versus what the
   setup page sets per job, and how to switch between one and two units without
   re-installing. Same rule recorded in docs/DESIGN.md.
+- Dashboard works on phones: charts keep a fixed height instead of shrinking to a
+  strip, legend moves under the chart in small type, time axis uses evenly spaced
+  short labels, and the events table becomes a stacked list. Charts redraw when the
+  phone is rotated. Report tables scroll sideways on narrow screens (print unchanged).
+- `simulate.py --shots` also saves phone-size (390 px) screenshots (`*-phone.png`).
 
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.

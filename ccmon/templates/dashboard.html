@@ -1,25 +1,31 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
+{% block style %}
+.chart{position:relative;height:260px}
+.chart.short{height:170px}
+.chart.mid{height:220px}
+@media (max-width:600px){.chart{height:240px}.chart.short{height:190px}.chart.mid{height:220px}}
+{% endblock %}
 {% block body %}
 <div class="grid" id="tiles"><div class="tile"><div class="k">Monitoring since</div><div class="v" style="font-size:17px">{{ fmt_ts(start) }}</div><div class="muted">{{ fmt_dur(now - start) }} so far</div></div></div>
 
-<h2>Latency (average per interval) &nbsp;
+<h2>Latency, ms (average per interval) &nbsp;
   <select id="hours" onchange="load()"><option value="1">1 hour</option><option value="6" selected>6 hours</option><option value="24">24 hours</option><option value="0">Whole test</option></select></h2>
-<div class="card"><canvas id="lat" height="110"></canvas></div>
-<h2>Packet loss</h2>
-<div class="card"><canvas id="loss" height="70"></canvas></div>
+<div class="card"><div class="chart"><canvas id="lat"></canvas></div></div>
+<h2>Packet loss, % lost</h2>
+<div class="card"><div class="chart short"><canvas id="loss"></canvas></div></div>
 <div class="grid">
-  <div class="card"><h2 style="margin-top:0">Wi-Fi signal (dBm)</h2><canvas id="wifi" height="140"></canvas></div>
-  <div class="card"><h2 style="margin-top:0">Speed tests &amp; backhaul (Mbps)</h2><canvas id="speed" height="140"></canvas></div>
+  <div class="card"><h2 style="margin-top:0">Wi-Fi signal (dBm)</h2><div class="chart mid"><canvas id="wifi"></canvas></div></div>
+  <div class="card"><h2 style="margin-top:0">Speed tests &amp; backhaul (Mbps)</h2><div class="chart mid"><canvas id="speed"></canvas></div></div>
 </div>
 
 <h2>Recent events</h2>
-<div class="card"><table>
+<div class="card"><table class="stack">
 <tr><th>Start</th><th>Duration</th><th>What happened</th><th>Interface</th><th>Detail</th></tr>
 {% for e in events %}
-<tr><td class="mono">{{ fmt_ts(e.ts_start) }}</td>
-<td class="num">{% if e.ts_end in (None, 0) %}<span class="pill bad">ongoing</span>{% elif e.ts_end > e.ts_start %}{{ fmt_dur(e.ts_end - e.ts_start) }}{% endif %}</td>
-<td>{{ labels.get(e.kind, e.kind) }}</td><td class="mono">{{ e.iface }}</td><td class="mono">{{ e.detail }}</td></tr>
+<tr><td class="mono" data-label="Start">{{ fmt_ts(e.ts_start) }}</td>
+<td class="num" data-label="Duration">{% if e.ts_end in (None, 0) %}<span class="pill bad">ongoing</span>{% elif e.ts_end > e.ts_start %}{{ fmt_dur(e.ts_end - e.ts_start) }}{% endif %}</td>
+<td data-label="What">{{ labels.get(e.kind, e.kind) }}</td><td class="mono" data-label="Interface">{{ e.iface }}</td><td class="mono" data-label="Detail">{{ e.detail }}</td></tr>
 {% else %}<tr><td colspan="5" class="muted">No events yet. That's good news.</td></tr>{% endfor %}
 </table></div>
 {% endblock %}
@@ -27,24 +33,31 @@
 <script src="/static/chart.umd.min.js"></script>
 <script>
 const PAL=['#094773','#F97613','#1175AE','#6b8e23','#8e44ad','#c0392b','#16a085','#7f8c8d'];
+const PHONE=matchMedia('(max-width:600px)');
 const tfmt=v=>new Date(v*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
-const xax={type:'linear',ticks:{callback:tfmt,maxTicksLimit:8}};
 const charts={};
+let span=[0,0];
 function draw(id,datasets,yopts={}){
   if(charts[id]) charts[id].destroy();
+  const phone=PHONE.matches, long=span[1]-span[0]>36*3600;
+  const tick=v=>new Date(v*1000).toLocaleString([], long?{month:'short',day:'numeric',hour:'numeric'}:{hour:'numeric',minute:'2-digit'});
   charts[id]=new Chart(document.getElementById(id),{type:'line',data:{datasets},
-    options:{animation:false,parsing:false,spanGaps:false,interaction:{mode:'nearest',intersect:false},
-      elements:{point:{radius:0}},scales:{x:xax,y:yopts},
-      plugins:{tooltip:{callbacks:{title:i=>tfmt(i[0].parsed.x)}}}}});
+    options:{animation:false,parsing:false,spanGaps:false,responsive:true,maintainAspectRatio:false,
+      interaction:{mode:'nearest',intersect:false},elements:{point:{radius:0}},
+      scales:{x:{type:'linear',min:span[0],max:span[1],ticks:{callback:tick,maxRotation:0},
+        afterBuildTicks:ax=>{const n=phone?4:7;ax.ticks=Array.from({length:n},(_,i)=>({value:ax.min+i*(ax.max-ax.min)/(n-1)}));}},y:yopts},
+      plugins:{legend:{position:phone?'bottom':'top',labels:{boxWidth:phone?10:30,padding:phone?6:10,font:{size:phone?11:12}}},
+        tooltip:{callbacks:{title:i=>tfmt(i[0].parsed.x)}}}}});
 }
 async function load(){
   const h=document.getElementById('hours').value;
   const d=await (await fetch('/api/series?hours='+h)).json();
+  span=[d.start,d.end];
   const names=Object.keys(d.series);
   draw('lat',names.map((n,i)=>({label:n,borderColor:PAL[i%8],borderWidth:1.5,
-    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].avg[j]}))})),{title:{display:true,text:'ms'},beginAtZero:true});
+    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].avg[j]}))})),{beginAtZero:true});
   draw('loss',names.map((n,i)=>({label:n,borderColor:PAL[i%8],borderWidth:1.5,fill:false,
-    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].loss[j]}))})),{title:{display:true,text:'% lost'},min:0,max:100});
+    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].loss[j]}))})),{min:0,max:100});
   const aps=[...new Set(d.wifi.map(w=>w.bssid))];
   draw('wifi',aps.map((a,i)=>({label:'AP '+a,borderColor:PAL[i%8],borderWidth:1.5,
     data:d.wifi.filter(w=>w.bssid===a).map(w=>({x:w.ts,y:w.signal_dbm}))})));
@@ -63,5 +76,6 @@ async function status(){
   }
 }
 load(); status(); setInterval(status,5000); setInterval(load,60000);
+PHONE.addEventListener('change',load);
 </script>
 {% endblock %}

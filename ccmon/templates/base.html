@@ -33,6 +33,22 @@ button,.btn{background:var(--blue9);color:#fff;border:0;border-radius:8px;paddin
 input{padding:8px;border:1px solid var(--line);border-radius:6px;width:100%;font:inherit}
 label{font-weight:600;font-size:13px;display:block;margin-top:10px}
 .muted{color:var(--muted)}
+@media screen{.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}}
+@media (max-width:600px){
+  body{font-size:14px}
+  header{padding:10px 12px;gap:10px}
+  header img{height:34px}
+  header h1{font-size:17px}
+  nav{margin-left:0;width:100%;justify-content:space-between}
+  main{padding:12px}
+  .card{padding:12px}
+  h2{margin:22px 0 8px}
+  table.stack tr:first-child{display:none}
+  table.stack tr{display:block;padding:8px 0;border-bottom:1px solid var(--line)}
+  table.stack td{display:block;border:0;padding:1px 0;text-align:left}
+  table.stack td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font:600 12px "Open Sans",sans-serif}
+  table.stack td:empty{display:none}
+}
 {% block style %}{% endblock %}
 </style></head>
 <body>
