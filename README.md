@@ -48,6 +48,23 @@ satellite backhaul). The satellite unit's own findings defer to that view,
 so a router reboot isn't blamed on the backhaul. Reset both units at the
 start of the job so their test windows match.
 
+**Install once, then use the setup page.** The installer is a one-time step
+for each Pi. Switching between one and two units, or swapping which unit is
+the gateway, is done from the setup page on each job (see *Each job*).
+Only these come from the installer:
+
+| Set by the installer only | Why it matters for two units |
+|---|---|
+| Unit name (`--hostname`) | Each Pi needs its own name, e.g. `cc-netmon-a` and `cc-netmon-b`. It's the name you type in "Other unit on this job". |
+| ntfy alert topic (`--ntfy-topic`) | Use the same topic on both so one phone subscription covers both. You can fix a mismatch later by editing the settings file (see *Finding the alert topic later*). |
+| Tailscale sign-in | The units find each other over Tailscale. |
+
+If you installed a second Pi without `--hostname`, both are named
+`cc-netmon` and the two-unit view can't tell them apart. Re-run the installer
+on one of them with a new `--hostname`. Do it between jobs, because the
+installer erases the current test. Every unit can act as the backhaul-test
+target, so either Pi can be the gateway on any job.
+
 ## One-time build (about 30 minutes)
 
 You need: Pi 5 + case + power supply, the 64 GB card, a computer with an SD
@@ -122,6 +139,22 @@ At the shop (or on site), open `http://cc-netmon/setup`:
 3. Optional: **Join Wi-Fi** with the customer's network for an extra
    vantage point. It joins whichever access point is strongest, and the
    dashboard shows which one.
+
+### Moving a unit between jobs (one unit or two)
+
+You don't need to re-run the installer. **Erase & start new test** wipes the
+old data and saved Wi-Fi, saves the role and linked unit you pick, and
+restarts the monitor with them. Set the form like this:
+
+| This job | Main-router unit | Satellite unit |
+|---|---|---|
+| One unit | Role **gateway**, "Other unit" **blank** | (not used) |
+| Two units | Role **gateway**, "Other unit" = satellite unit's name | Role **satellite**, "Other unit" = main-router unit's name |
+
+- Going back from two units to one: clear the "Other unit" box on the next
+  reset. Otherwise the report keeps trying to reach a unit that isn't there.
+- With two units, reset both at the start of the job so their test windows
+  match.
 
 While it runs: watch `http://cc-netmon/` and your phone alerts.
 On pickup: open `http://cc-netmon/report` → *Print / save as PDF*. Raw CSVs

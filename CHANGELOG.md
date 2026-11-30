@@ -3,6 +3,9 @@
 ## Unreleased
 - README: "Finding the alert topic later" explains how to read the ntfy topic from
   `/etc/ccmon/ccmon.conf` after install, subscribe on a phone, and change it.
+- README: what the installer sets (unit name, topic, Tailscale) versus what the
+  setup page sets per job, and how to switch between one and two units without
+  re-installing. Same rule recorded in docs/DESIGN.md.
 
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.

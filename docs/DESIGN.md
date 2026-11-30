@@ -41,6 +41,12 @@ Requirements as agreed with the owner (2026-11-29):
   to maintain and re-run, and the card can be rebuilt from scratch in 30 min.
   Don't clone a provisioned card to a second Pi: it would share the Tailscale
   identity. Run the installer on each.
+- **Install once per Pi; per-job settings live on the setup page.** The
+  installer sets only identity: hostname (Tailscale name), ntfy topic,
+  Tailscale join. Role and peers are per-job and set by `ccmon-reset` (setup
+  page), which restarts the collectors. `ccmon-iperf` is enabled on every unit
+  so any unit can be the gateway. Don't move role/peer choices into the
+  installer only: switching between one and two units must not need SSH.
 - **Outage detection = "seconds since last good reply"** per role target, not
   per-packet counting. A crashed `ping`, a dead link and real loss all look the
   same, which is what we want. Threshold `outage_seconds = 3`, 15 s grace at start.
