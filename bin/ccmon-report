@@ -6,4 +6,4 @@ PORT=$(python3 -c "import sys;sys.path.insert(0,'/opt/ccmon/ccmon');from common 
 curl -fsS "http://127.0.0.1:$PORT/report" -o "$OUT/report-$T.html"
 curl -fsS "http://127.0.0.1:$PORT/export.zip" -o "$OUT/rawdata-$T.zip"
 echo "Saved $OUT/report-$T.html and $OUT/rawdata-$T.zip"
-echo "Copy to your laptop:  scp cc-netmon:$OUT/*-$T.* ."
+echo "Copy to your laptop:  scp $(hostname):$OUT/*-$T.* ."

@@ -79,7 +79,7 @@ Requirements as agreed with the owner (2026-11-29):
 
 ## Two-unit linking
 
-`[general] peers = cc-netmon-b` (Tailscale MagicDNS name). Each unit exposes
+`[general] peers = cc-netmon-2` (Tailscale MagicDNS name). Each unit exposes
 `/api/info` and `/api/outages?since=`. The report fetches the peer live at
 render time (no copy is stored), clusters overlapping eth0 outages (5 s slack)
 from both units, and classifies each incident:

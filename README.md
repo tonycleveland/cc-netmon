@@ -38,8 +38,9 @@ Every "auto" value in `/etc/ccmon/ccmon.conf` follows the role. Put a number
 there to override, or 0 to turn a test off. Speed and backhaul tests start
 at a random time and drift ±10%, so two units never test at the same moment.
 
-**Two-unit kit:** install one as `--hostname cc-netmon-a --role gateway --peers cc-netmon-b`
-and the other as `--hostname cc-netmon-b --role satellite --peers cc-netmon-a`,
+**Two-unit kit:** name the Pis `cc-netmon-1` and `cc-netmon-2`, then install
+one with `--role gateway --peers cc-netmon-2` and the other with
+`--role satellite --peers cc-netmon-1`,
 with the same `--ntfy-topic` on both. Alerts say which unit sent them.
 Either unit's report then opens with a **whole-home view**: it pulls the
 other unit's outages over Tailscale and sorts each incident the same way as
@@ -55,15 +56,13 @@ Only these come from the installer:
 
 | Set by the installer only | Why it matters for two units |
 |---|---|
-| Unit name (`--hostname`) | Each Pi needs its own name, e.g. `cc-netmon-a` and `cc-netmon-b`. It's the name you type in "Other unit on this job". |
+| Unit name (Raspberry Pi Imager, or `--hostname`) | Each Pi needs its own name: `cc-netmon-1` and `cc-netmon-2`. It's the name you type in "Other unit on this job". |
 | ntfy alert topic (`--ntfy-topic`) | Use the same topic on both so one phone subscription covers both. You can fix a mismatch later by editing the settings file (see *Finding the alert topic later*). |
 | Tailscale sign-in | The units find each other over Tailscale. |
 
-If you installed a second Pi without `--hostname`, both are named
-`cc-netmon` and the two-unit view can't tell them apart. Re-run the installer
-on one of them with a new `--hostname`. Do it between jobs, because the
-installer erases the current test. Every unit can act as the backhaul-test
-target, so either Pi can be the gateway on any job.
+If two Pis end up with the same name, the two-unit view can't tell them
+apart. See *Renaming a unit* to fix it without losing data. Every unit can
+act as the backhaul-test target, so either Pi can be the gateway on any job.
 
 ## One-time build (about 30 minutes)
 
@@ -76,29 +75,32 @@ reader, an Ethernet cable into your own router, and a free Tailscale account.
 2. **Flash the card.** Install Raspberry Pi Imager. Choose *Raspberry Pi 5* →
    *Raspberry Pi OS (other)* → *Raspberry Pi OS Lite (64-bit)* → your card.
    In the customisation screens set:
-   - hostname `cc-netmon`
+   - hostname `cc-netmon-1` (the second unit of a kit: `cc-netmon-2`). The
+     installer keeps this name.
    - a username and strong password
    - time zone `America/New_York`, keyboard `us`
    - **skip Wi-Fi** (it will run on Ethernet)
    - enable SSH, *public-key authentication only*, paste your laptop's public key
 3. **First boot on your own network.** Put the card in, plug Ethernet into
    your router, power on, wait two minutes.
-   `ssh <user>@cc-netmon.local`
+   `ssh <user>@cc-netmon-1.local`
 4. **Copy and run the installer** (from your laptop):
    ```
-   scp ccmon-netmon.tar.gz <user>@cc-netmon.local:
-   ssh <user>@cc-netmon.local
+   scp ccmon-netmon.tar.gz <user>@cc-netmon-1.local:
+   ssh <user>@cc-netmon-1.local
    tar xzf ccmon-netmon.tar.gz && cd ccmon
    sudo ./install.sh --tailscale-key tskey-auth-XXXX
    ```
-   For a two-unit kit add `--hostname`, `--role` and `--peers` (see Roles).
+   For a two-unit kit add `--role` and `--peers` (see Roles), and on the
+   second unit add `--ntfy-topic` with the first unit's topic.
    At the end it prints your **ntfy alert topic**. Install the ntfy app on your
    phone and subscribe to it (see *Finding the alert topic later* if you
    missed it).
-5. **Tailscale admin console → Machines → cc-netmon → Disable key expiry.**
-   If you skip this, remote access quietly stops after about 180 days.
+5. **Tailscale admin console → Machines → cc-netmon-1 → Disable key expiry**
+   (and the same for cc-netmon-2). If you skip this, remote access quietly stops after about 180 days.
 6. `sudo reboot`. Then from your phone or laptop (Tailscale on) open
-   `http://cc-netmon/`. You should see live status within a minute.
+   `http://cc-netmon-1/` (or `http://cc-netmon-2/`). You should see live
+   status within a minute.
 7. **Back up the finished card** (optional): shut down, then make an image of
    the card (Win32 Disk Imager on Windows, `dd` on Mac). Restore it only to
    this same Pi. For a second unit, run the installer fresh so it gets its
@@ -107,7 +109,7 @@ reader, an Ethernet cable into your own router, and a free Tailscale account.
 ### Finding the alert topic later
 
 If the installer's closing message scrolled away, or you're setting up a new
-phone, read the topic from the Pi's settings file (over `ssh cc-netmon`):
+phone, read the topic from the Pi's settings file (over `ssh cc-netmon-1`, or `cc-netmon-2`):
 
 ```
 grep ntfy_topic /etc/ccmon/ccmon.conf
@@ -128,9 +130,74 @@ To change the topic, edit that line in `/etc/ccmon/ccmon.conf` with
 `sudo nano`, then run `sudo systemctl restart ccmon-pinger ccmon-probe` and
 subscribe to the new name. On a two-unit kit, change it on both.
 
+## Updating to a new version
+
+Do this **between jobs**. The installer starts a fresh test, so anything
+recorded on the unit is erased. Save the report and raw data first if you
+still need them.
+
+1. **Build the bundle** on your laptop, in the cc-netmon folder (on Windows
+   use Git Bash):
+   ```
+   git pull
+   bash tools/package.sh
+   ```
+   This makes `dist/ccmon-netmon.tar.gz`.
+2. **Copy it to the Pi and install** (Tailscale on, so this works from
+   anywhere; this example is `cc-netmon-1`, repeat for `cc-netmon-2`):
+   ```
+   scp dist/ccmon-netmon.tar.gz <user>@cc-netmon-1:
+   ssh <user>@cc-netmon-1
+   rm -rf ccmon && tar xzf ccmon-netmon.tar.gz && cd ccmon
+   sudo ./install.sh
+   ```
+   No options are needed. It keeps the unit's name, role, linked unit, ntfy
+   alert topic and Tailscale login, and your settings in
+   `/etc/ccmon/ccmon.conf`. It also installs OS updates, so it can take a few
+   minutes. Removing the old `ccmon` folder first stops leftover files from
+   an older version getting mixed in.
+3. `sudo reboot`, then open `http://cc-netmon-1/` and check that live status
+   comes back within a minute.
+4. **Two-unit kit:** update both units the same way, so they run the same
+   version.
+
+Each job then starts as usual with **Erase & start new test** on the setup
+page. The update also forgets the customer's saved Wi-Fi, so join it again
+on site if you use Wi-Fi.
+
+To see which version a unit has, run `cat ~/ccmon/VERSION` on the Pi (it's
+the git commit the bundle was built from). To go back to an older version,
+run `git checkout <that commit>` on your laptop, build and install the
+bundle the same way, then `git checkout main` to return.
+
+## Renaming a unit
+
+Use this if a unit has the wrong name, for example two units both called
+`cc-netmon`, or Tailscale shows one as `cc-netmon-1` when you meant
+something else. It keeps the recorded data. This example renames a unit to
+`cc-netmon-2`.
+
+1. Find the unit's Tailscale address: admin console → **Machines**, copy its
+   `100.x.x.x` address, then `ssh <user>@100.x.x.x`. Run `hostname` to
+   confirm you're on the right Pi.
+2. On that Pi:
+   ```
+   sudo hostnamectl set-hostname cc-netmon-2
+   sudo sed -i "s/^127\.0\.1\.1.*/127.0.1.1\tcc-netmon-2/" /etc/hosts
+   sudo tailscale set --hostname=cc-netmon-2
+   sudo reboot
+   ```
+   If `tailscale set` says "unknown command", use
+   `sudo tailscale up --hostname=cc-netmon-2 --ssh` instead.
+3. In the admin console, check the machine now shows **cc-netmon-2**. If
+   not, open its **⋯** menu → **Edit machine name** and change it there.
+4. On the *other* unit's setup page, put the new name in "Other unit on this
+   job" on the next **Erase & start new test**.
+
 ## Each job
 
-At the shop (or on site), open `http://cc-netmon/setup`:
+At the shop (or on site), open `http://cc-netmon-1/setup` (and
+`http://cc-netmon-2/setup` for a two-unit job):
 1. **Erase & start new test**: enter customer name and job number.
 2. Plug the Pi's Ethernet into a LAN port on the customer's **main router**
    (gateway eero) and power it on. That's the whole install.
@@ -156,12 +223,12 @@ restarts the monitor with them. Set the form like this:
 - With two units, reset both at the start of the job so their test windows
   match.
 
-While it runs: watch `http://cc-netmon/` and your phone alerts.
-On pickup: open `http://cc-netmon/report` → *Print / save as PDF*. Raw CSVs
+While it runs: watch `http://cc-netmon-1/` (and `-2`) and your phone alerts.
+On pickup: open `http://cc-netmon-1/report` → *Print / save as PDF*. Raw CSVs
 are at `/export.zip`. Then run **Erase & start new test** so no customer data
 leaves with the device.
 
-Command-line equivalents (over `ssh cc-netmon`): `sudo ccmon-reset`,
+Command-line equivalents (over `ssh cc-netmon-1`, or `cc-netmon-2`): `sudo ccmon-reset`,
 `sudo ccmon-wifi "SSID"`, `ccmon-status`, `sudo ccmon-report`.
 
 ## Limits worth knowing

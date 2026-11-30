@@ -73,7 +73,7 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
     if backhaul:
         for k in range(20):
             con.execute("INSERT INTO backhaul VALUES(?,?,?,?,?,?,?)",
-                        (start + k * 3600, "cc-netmon-a", "192.168.4.20",
+                        (start + k * 3600, "cc-netmon-1", "192.168.4.20",
                          random.uniform(30, 420), random.uniform(30, 450), 3, None))
     con.commit()
     return d

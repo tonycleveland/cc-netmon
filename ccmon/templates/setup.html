@@ -17,7 +17,7 @@
   </select>
   <p class="muted" style="font-size:13px;margin:4px 0 0">Gateway: wired to the main router. Runs speed tests, DNS checks and the device scan.
   Satellite: wired to a mesh satellite. Runs the backhaul speed test to the gateway unit instead.</p>
-  <label>Other unit on this job (optional)</label><input name="peers" placeholder="e.g. cc-netmon-a" value="{{ g.peers }}">
+  <label>Other unit on this job (optional)</label><input name="peers" placeholder="e.g. cc-netmon-1" value="{{ g.peers }}">
   <p class="muted" style="font-size:13px;margin:4px 0 0">Its Tailscale name. Links the two units for the combined report and the backhaul test.</p>
   <p><button onclick="return confirm('Erase all recorded data and start a new test?')">Erase &amp; start new test</button></p>
 </form>

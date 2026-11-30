@@ -3,17 +3,20 @@
 # Run once on a fresh Raspberry Pi OS Lite (64-bit, Trixie) install, on your own
 # network, with Ethernet plugged in:
 #
-#   sudo ./install.sh --tailscale-key tskey-auth-XXXX [--hostname cc-netmon-a] \
-#        [--role gateway|satellite] [--peers cc-netmon-b] [--ntfy-topic my-secret-topic]
+#   sudo ./install.sh --tailscale-key tskey-auth-XXXX [--hostname cc-netmon-1] \
+#        [--role gateway|satellite] [--peers cc-netmon-2] [--ntfy-topic my-secret-topic]
 #
-# Two-unit kit: give each a different --hostname, the same --ntfy-topic, and
-# point --peers at each other. Roles can be changed per job on the setup page.
+# Two-unit kit: give each a different name (in Raspberry Pi Imager or --hostname),
+# the same --ntfy-topic, and point --peers at each other. Roles can be changed per job on the setup page.
 #
 # Without --tailscale-key it prints a login link instead.
+#
+# Updating: re-run with no options. It keeps the unit name, role, linked unit,
+# alert topic and Tailscale login, but erases the current test's data.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-TSKEY=""; TOPIC=""; HOST="cc-netmon"; COUNTRY="US"; ROLE=""; PEERS="__keep__"  # re-running keeps the current role/peers unless given
+TSKEY=""; TOPIC=""; HOST=""; COUNTRY="US"; ROLE=""; PEERS="__keep__"  # re-running keeps the current role/peers unless given
 while [ $# -gt 0 ]; do case "$1" in
   --tailscale-key) TSKEY="$2"; shift 2;;
   --ntfy-topic) TOPIC="$2"; shift 2;;
@@ -23,6 +26,12 @@ while [ $# -gt 0 ]; do case "$1" in
   --peers) PEERS="$2"; shift 2;;
   *) echo "unknown option $1"; exit 2;; esac; done
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+# Without --hostname, keep the Pi's current name (set in Raspberry Pi Imager, or by
+# an earlier install). Only the stock "raspberrypi" name is replaced.
+if [ -z "$HOST" ]; then
+  HOST=$(hostname)
+  [ "$HOST" = raspberrypi ] && HOST="cc-netmon-1"
+fi
 grep -q aarch64 <(uname -m) || echo "Warning: expected 64-bit Raspberry Pi OS (aarch64)."
 
 step() { echo; echo "==> $*"; }
@@ -97,7 +106,8 @@ step "Connecting to Tailscale"
 if [ -n "$TSKEY" ]; then
   tailscale up --auth-key="$TSKEY" --hostname="$HOST" --ssh
 else
-  echo "Open the link below on your phone/laptop to add this Pi to your Tailscale account:"
+  tailscale status >/dev/null 2>&1 ||  # already signed in (an update): nothing to open
+    echo "Open the link below on your phone/laptop to add this Pi to your Tailscale account:"
   tailscale up --hostname="$HOST" --ssh
 fi
 
