@@ -196,8 +196,11 @@ Each job then starts as usual with **Erase & start new test** on the setup
 page. The update also forgets the customer's saved Wi-Fi, so join it again
 on site if you use Wi-Fi.
 
-To see which version a unit has, run `cat ~/ccmon/VERSION` on the Pi (it's
-the git commit the bundle was built from). To go back to an older version,
+To see which version a unit has, run `cat ~/ccmon/VERSION` on the Pi. It
+shows the git commit the bundle was built from and that commit's date, e.g.
+`v0.2.0-6-g0fed09f (2026-11-30 10:00)`: 6 commits after release v0.2.0, at
+commit `0fed09f`. A `-dirty` after the commit means the bundle included
+changes that weren't committed yet. To go back to an older version,
 run `git checkout <that commit>` on your laptop, build and install the
 bundle the same way, then `git checkout main` to return.
 

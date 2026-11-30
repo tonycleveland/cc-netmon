@@ -39,6 +39,8 @@
     includes `backhaul` too). Report gains DHCP and lease tiles and findings.
   - Installer adds `iputils-arping`. Simulator seeds the new data and `--check`
     asserts the DHCP and ARP findings.
+- `package.sh`: the bundle's `VERSION` file now includes the commit date,
+  e.g. `v0.2.0-6-g0fed09f (2026-11-30 10:00)`.
 
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.
