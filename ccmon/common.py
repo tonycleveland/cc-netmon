@@ -13,6 +13,9 @@ import urllib.request
 CONF_PATH = os.environ.get("CCMON_CONF", "/etc/ccmon/ccmon.conf")
 DATA_DIR = os.environ.get("CCMON_DATA", "/var/lib/ccmon")
 DB_PATH = os.path.join(DATA_DIR, "ccmon.db")
+# Written by tools/package.sh, installed by install.sh to /opt/ccmon/VERSION
+VERSION_PATH = os.environ.get("CCMON_VERSION", os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "VERSION"))
 
 DEFAULTS = {
     "general": {"customer": "Unassigned", "job_id": "", "site": "",
@@ -107,6 +110,14 @@ def probe_setting(conf, key):
 
 def unit_name():
     return socket.gethostname()
+
+
+def app_version():
+    """Package version, e.g. 'v0.2.0-7-g4bdbab1 (2026-11-30 10:00)'."""
+    try:
+        return open(VERSION_PATH).read().strip() or "unknown"
+    except OSError:
+        return "dev (not installed from a bundle)"
 
 
 def load_conf():

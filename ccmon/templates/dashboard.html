@@ -28,6 +28,7 @@
 <td data-label="What">{{ labels.get(e.kind, e.kind) }}</td><td class="mono" data-label="Interface">{{ e.iface }}</td><td class="mono" data-label="Detail">{{ e.detail }}</td></tr>
 {% else %}<tr><td colspan="5" class="muted">No events yet. That's good news.</td></tr>{% endfor %}
 </table></div>
+<p class="muted mono" style="font-size:12px;margin-top:24px">Running version {{ version }}</p>
 {% endblock %}
 {% block script %}
 <script src="/static/chart.umd.min.js"></script>

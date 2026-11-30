@@ -1,6 +1,7 @@
 #!/bin/bash
 # Quick health check from the command line.
 echo "== Unit: $(hostname)  role/peer: $(python3 -c "import sys;sys.path.insert(0,'/opt/ccmon/ccmon');from common import load_conf,role;c=load_conf();print(role(c), c['general']['peers'] or '-')")"
+echo "== Version: $(cat /opt/ccmon/VERSION 2>/dev/null || echo unknown)"
 echo "== Services"; systemctl --no-pager --plain is-active ccmon-pinger ccmon-probe ccmon-web ccmon-iperf tailscaled | paste <(echo -e "pinger\nprobe\nweb\niperf\ntailscale") -
 echo "== Addresses"; ip -4 -br addr | grep -v '^lo'
 echo "== Tailscale"; tailscale status --self --peers=false 2>/dev/null | head -1; tailscale ip -4 2>/dev/null

@@ -9,7 +9,7 @@ import zipfile
 
 from flask import Flask, Response, jsonify, redirect, render_template, request
 
-from common import (EVENT_LABELS, ROLES, arp_state, connect, csv_list, fetch_peer, fmt_dur,
+from common import (EVENT_LABELS, ROLES, app_version, arp_state, connect, csv_list, fetch_peer, fmt_dur,
                     fmt_ts, iface_ipv4, jitter, load_conf, meta_get, role, unit_name)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -21,7 +21,7 @@ app.jinja_env.globals.update(fmt_ts=fmt_ts, fmt_dur=fmt_dur, labels=EVENT_LABELS
 
 @app.context_processor
 def inject_role():
-    return {"role": role(load_conf())}
+    return {"role": role(load_conf()), "version": app_version()}
 OUTAGE_KINDS = ("internet_down", "gateway_down", "link_down")
 
 
@@ -98,7 +98,7 @@ def api_info():
     start, now = window(con)
     return jsonify(unit=unit_name(), role=role(conf), eth0_ip=iface_ipv4("eth0")[0],
                    job_id=conf["general"]["job_id"], site=conf["general"]["site"],
-                   test_start=start, now=now)
+                   test_start=start, now=now, version=app_version())
 
 
 @app.route("/api/outages")

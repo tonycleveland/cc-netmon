@@ -196,7 +196,8 @@ Each job then starts as usual with **Erase & start new test** on the setup
 page. The update also forgets the customer's saved Wi-Fi, so join it again
 on site if you use Wi-Fi.
 
-To see which version a unit has, run `cat ~/ccmon/VERSION` on the Pi. It
+To see which version a unit is running, look at the bottom of its dashboard
+or setup page ("Running version …"), or run `ccmon-status` on the Pi. It
 shows the git commit the bundle was built from and that commit's date, e.g.
 `v0.2.0-6-g0fed09f (2026-11-30 10:00)`: 6 commits after release v0.2.0, at
 commit `0fed09f`. A `-dirty` after the commit means the bundle included

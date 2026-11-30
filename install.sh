@@ -75,6 +75,7 @@ step "Installing the monitor"
 id ccmon >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ccmon
 mkdir -p /opt/ccmon /etc/ccmon /var/lib/ccmon/reports
 rm -rf /opt/ccmon/ccmon && cp -r ccmon /opt/ccmon/
+if [ -f VERSION ]; then install -m 644 VERSION /opt/ccmon/VERSION; else rm -f /opt/ccmon/VERSION; fi
 install -m 755 bin/* /usr/local/bin/
 install -m 644 etc/firewall.nft /etc/ccmon/firewall.nft
 [ -f /etc/ccmon/ccmon.conf ] || install -m 644 etc/ccmon.conf /etc/ccmon/ccmon.conf
