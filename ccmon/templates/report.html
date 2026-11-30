@@ -56,6 +56,12 @@
 <div class="v">{{ '%.0f' % r.backhaul.median if r.backhaul.median is not none else '–' }} Mbps</div>
 <div class="muted">typical · lowest {{ '%.0f' % r.backhaul.min if r.backhaul.min is not none else '–' }}{% if r.backhaul.fail %} · {{ r.backhaul.fail }} failed{% endif %}</div></div>{% endif %}
 {% if r.role == 'gateway' %}<div class="tile"><div class="k">Devices seen on network</div><div class="v">{{ r.devices }}</div></div>{% endif %}
+{% set d = r.net.dhcp %}{% if d %}<div class="tile"><div class="k">Address server (DHCP), {{ d.checks }} checks</div>
+<div class="v">{{ d.servers|length }} server{{ '' if d.servers|length == 1 else 's' }}</div>
+<div class="muted">{{ d.servers|join(', ') or 'none answered' }}{% if d.median is not none %} · typical answer {{ '%.0f' % d.median }} ms{% endif %}{% if d.failed %} · {{ d.failed }} no answer{% endif %}</div></div>{% endif %}
+{% set l = r.net.lease %}{% if l %}<div class="tile"><div class="k">Monitor's address lease</div>
+<div class="v">{{ l.renewals }} renewal{{ '' if l.renewals == 1 else 's' }}</div>
+<div class="muted">{% if l.lease_s %}lease {{ fmt_dur(l.lease_s) }} · {% endif %}from {{ l.server or '?' }}{% if r.net.lost %} · lost {{ r.net.lost }}×{% endif %}{% if r.net.late %} · overdue {{ r.net.late }}×{% endif %}</div></div>{% endif %}
 </div>
 
 <h2>Connection quality by destination</h2>

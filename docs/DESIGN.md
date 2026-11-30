@@ -59,6 +59,19 @@ Requirements as agreed with the owner (2026-11-29):
   stays open on the LAN (key-only) for on-site recovery.
 - **ntfy topics are public by name.** Installer generates a random one; alert
   titles use the unit name, role and job number, not the customer's name.
+- **Address checks (DHCP, lease, ARP) are active probes, not capture.** The
+  DHCP check sends one DISCOVER (never a REQUEST, so no lease is taken) from
+  the Pi's real MAC and reads OFFERs on a raw socket, because NetworkManager
+  owns UDP 68. A kernel BPF filter passes only UDP to port 68; the code keeps
+  only replies with our random xid and our MAC, and stores just server, MAC,
+  offered IP/router/DNS, lease time and answer time. Passive listening to other
+  devices' ARP/DHCP was considered and rejected: it is packet capture, which the
+  privacy rule and the consent wording exclude. Own-lease watch reads
+  `nmcli -f DHCP4` (no traffic). ARP check is `arping -b` to the gateway in its
+  own thread so long tests can't pause it; ARP results also tell "router
+  frozen" (ARP answers, ping doesn't) from "router off/link cut" (neither).
+  DHCP "no answer" only alerts after a server has answered once in the test,
+  since some routers may ignore DISCOVERs from a MAC that already has a lease.
 - **Clock.** Pi 5 has no RTC battery by default; a boot without internet gives
   wrong timestamps until NTP syncs. Recommended: Pi RTC battery (~$5).
 - **Consent.** Written customer authorization before leaving the device;
@@ -75,7 +88,10 @@ Requirements as agreed with the owner (2026-11-29):
 | dns | ts, iface, name, server, ms (NULL = failed) |
 | wifi | ts, ssid, bssid, signal_dbm, freq, tx_mbps |
 | devices | mac, ip, vendor, first/last seen |
-| meta | test_start, customer, job_id, cached `peer_ip:<peer>` |
+| dhcp | ts, iface, server, server_mac, offered_ip, router, dns, lease_s, ms, error ("no answer"). One row per offering server per check |
+| leases | ts, iface, server, ip, lease_s, expiry. First sight of a lease, then one row per renewal |
+| arp | ts, iface, target (gateway IP), ms (NULL = no reply), macs (comma list of repliers) |
+| meta | test_start, customer, job_id, cached `peer_ip:<peer>`, DHCP state (`dhcp_ever_answered`, `dhcp_last_server`, `dhcp_multi_seen`) |
 
 ## Two-unit linking
 
@@ -101,6 +117,11 @@ while Tailscale is down.
   real Pi hardware as of 2026-11-29: ping/iw/nmcli/arp-scan/iperf3/LibreSpeed
   parsing, Tailscale and the firewall still need a bench test (unplug the
   cable a few times; check backhaul figures appear on a satellite unit).
+- DHCP check, lease watch and ARP check (added 2026-11-30) are tested only
+  offline: packet build/parse, the BPF filter (in an interpreter), and
+  `nmcli`/`arping` parsing against expected output. Bench test needed: that
+  eero answers the DISCOVER, that NetworkManager's `expiry` option moves on
+  renewal, and `arping` output on Trixie.
 - Combined view needs the peer online at report time.
 - Device list double-counts phones using random MAC addresses.
 - `configparser` rewrites drop comments in `/etc/ccmon/ccmon.conf` after
@@ -129,3 +150,6 @@ while Tailscale is down.
   randomized heavy-test scheduling.
 - 2026-11-29: Moved to git repo `cc-netmon`; added this file and
   the simulation/regression harness.
+- 2026-11-30: Alerts rewritten to explain themselves (JSON publish, click to
+  dashboard). Added DHCP server check, own-lease watch and gateway ARP check;
+  passive ARP/DHCP listening rejected on privacy grounds.

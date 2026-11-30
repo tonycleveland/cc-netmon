@@ -41,7 +41,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get -y full-upgrade
 apt-get -y install python3-flask python3-waitress iputils-ping dnsutils arp-scan iw \
-  sqlite3 curl nftables network-manager speedtest-cli ca-certificates iperf3
+  sqlite3 curl nftables network-manager speedtest-cli ca-certificates iperf3 iputils-arping
 
 step "Installing LibreSpeed CLI (open-source speed test)"
 ARCH=arm64; [ "$(uname -m)" = x86_64 ] && ARCH=amd64

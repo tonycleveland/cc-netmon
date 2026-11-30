@@ -1,13 +1,16 @@
 """Periodic probes: link/IP/gateway/DNS-server state, Wi-Fi, DNS timing,
-speed tests and LAN device inventory."""
+speed tests, LAN device inventory, DHCP server check, own address lease and
+gateway ARP check."""
 import json
 import random
 import re
 import shutil
+import threading
 import time
 
-from common import (Alerter, active_interfaces, connect, csv_list, fetch_peer, fmt_ts,
-                    iface_gateway, iface_ipv4, iface_label, load_conf, meta_get,
+import dhcp
+from common import (Alerter, active_interfaces, connect, csv_list, fetch_peer, fmt_dur,
+                    fmt_ts, iface_gateway, iface_ipv4, iface_label, load_conf, meta_get,
                     meta_set, probe_setting, run)
 
 conf = load_conf()
@@ -26,14 +29,19 @@ CHANGE_ALERTS = {
                            "The router address stayed the same but a different device is "
                            "answering for it. The router may have been replaced, or two "
                            "devices are acting as the router."),
+    "dhcp_server_change": ("Address server changed",
+                           "A different device is now handing out network addresses (DHCP). "
+                           "A router may have been swapped or reset, or a second router "
+                           "took over."),
 }
 
 
-def event(kind, iface, detail, ts_end=None, alert=None, why=""):
+def event(kind, iface, detail, ts_end=None, alert=None, why="", db=None):
     now = time.time()
-    con.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
-                (now, ts_end if ts_end is not None else now, kind, iface, detail))
-    con.commit()
+    db = db or con
+    db.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
+               (now, ts_end if ts_end is not None else now, kind, iface, detail))
+    db.commit()
     if isinstance(alert, tuple):
         alert, why = alert
     if alert:
@@ -196,6 +204,142 @@ def check_lan():
     con.commit()
 
 
+# ---------------------------------------------------------------- DHCP server check
+def check_dhcp():
+    """Gateway role: ask for an address (DISCOVER only, never REQUEST) and record every
+    DHCP server that offers one. Flags two servers, no answer, or a changed server."""
+    iface = "eth0"
+    if iface not in active_interfaces(conf) or not iface_ipv4(iface)[0]:
+        return
+    offers = dhcp.discover(iface) or dhcp.discover(iface)  # one retry before calling it silent
+    now = time.time()
+    if not offers:
+        con.execute("INSERT INTO dhcp(ts,iface,error) VALUES(?,?,?)", (now, iface, "no answer"))
+        con.commit()
+        if meta_get(con, "dhcp_ever_answered"):
+            event("dhcp_no_answer", iface, "no DHCP server answered (2 tries)",
+                  alert="Address server not answering",
+                  why=("Nothing on the network answered a request for a network address "
+                       "(DHCP). Devices that connect or reconnect now may not get online."))
+        elif not meta_get(con, "dhcp_never_noted"):
+            meta_set(con, "dhcp_never_noted", 1)
+            event("note", iface, "DHCP check: no server has answered since the test started. "
+                                 "This network may not answer DHCP checks; no alerts will be sent "
+                                 "for it unless a server answers later.")
+        return
+    meta_set(con, "dhcp_ever_answered", 1)
+    for o in offers:
+        con.execute("INSERT INTO dhcp VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (now, iface, o["server"], o["server_mac"], o["offered_ip"], o["router"],
+                     o["dns"], o["lease_s"], o["ms"], None))
+    con.commit()
+    servers = sorted({o["server"] for o in offers})
+    desc = "; ".join(f"{o['server']} ({o['server_mac']}) offered {o['offered_ip']}, "
+                     f"router {o['router']}" for o in offers)
+    if len(servers) > 1:
+        if meta_get(con, "dhcp_multi_seen") != ",".join(servers):  # once per set of servers
+            meta_set(con, "dhcp_multi_seen", ",".join(servers))
+            event("dhcp_multi_server", iface, desc,
+                  alert="Two devices are handing out addresses",
+                  why=(f"{len(servers)} devices answered a request for a network address "
+                       "(DHCP). Devices can end up on the wrong network or behind two "
+                       "routers (double NAT), which often drops video calls. Usually one "
+                       "of them should be in bridge mode."))
+    else:
+        last = meta_get(con, "dhcp_last_server")
+        if last and last != servers[0]:
+            event("dhcp_server_change", iface, f"{last} -> {desc}",
+                  alert=CHANGE_ALERTS["dhcp_server_change"])
+        meta_set(con, "dhcp_last_server", servers[0])
+
+
+# ---------------------------------------------------------------- own address lease
+lease_prev = {}  # iface -> {"expiry", "lease_s", "server", "ip", "late"}
+
+
+def read_lease(iface):
+    """This unit's current DHCP lease as NetworkManager reports it (no network traffic)."""
+    _, out, _ = run(["nmcli", "-t", "-f", "DHCP4", "device", "show", iface])
+    opts = dict(re.findall(r"DHCP4\.OPTION\[\d+\]:(\w+) = (.*)", out))
+    try:
+        return {"expiry": float(opts["expiry"]), "lease_s": float(opts["dhcp_lease_time"]),
+                "server": opts.get("dhcp_server_identifier", ""), "ip": opts.get("ip_address", "")}
+    except (KeyError, ValueError):
+        return None
+
+
+def check_lease():
+    for iface in active_interfaces(conf):
+        cur, old = read_lease(iface), lease_prev.get(iface)
+        now = time.time()
+        if cur is None:
+            try:
+                up = open(f"/sys/class/net/{iface}/operstate").read().strip() == "up"
+            except OSError:
+                up = False
+            if old and up:  # had a lease, link still up, lease gone
+                event("dhcp_lease_lost", iface,
+                      f"lease from {old['server']} for {old['ip']} disappeared",
+                      alert="Monitor lost its network address",
+                      why=("The monitor's network address (DHCP lease) went away while its "
+                           "connection was still up. Other devices may be losing theirs too."))
+            if not up or old:
+                lease_prev.pop(iface, None)
+            continue
+        cur["late"] = False
+        if old is None or cur["expiry"] > old["expiry"] + 30:  # first sight, or renewed
+            con.execute("INSERT INTO leases VALUES(?,?,?,?,?,?)",
+                        (now, iface, cur["server"], cur["ip"], cur["lease_s"], cur["expiry"]))
+            con.commit()
+        else:
+            cur["late"] = old["late"]
+            # renewal is due at half the lease; allow 10% (at least 2 min) slack
+            due = cur["expiry"] - cur["lease_s"] / 2
+            if not cur["late"] and now > due + max(120, cur["lease_s"] * 0.1):
+                cur["late"] = True
+                event("dhcp_renew_late", iface,
+                      f"renewal with {cur['server']} overdue by {fmt_dur(now - due)}; "
+                      f"lease ends {fmt_ts(cur['expiry'])}")
+        lease_prev[iface] = cur
+
+
+# ---------------------------------------------------------------- gateway ARP check
+ARP_REPLY = re.compile(r"reply from [\d.]+ \[([0-9A-Fa-f:]{17})\]\s+([\d.]+)ms")
+
+
+def arp_loop(every):
+    """Own thread so a long speed test or LAN scan can't pause it. Every `every` s,
+    asks "who is the router?" (ARP) on each interface and records who answered."""
+    if not shutil.which("arping"):
+        print("arp check: arping not installed", flush=True)
+        return
+    db = connect()
+    alerted = {}
+    time.sleep(20)
+    while True:
+        t0 = time.time()
+        for iface in active_interfaces(conf):
+            gw = iface_gateway(iface)
+            if not gw or not iface_ipv4(iface)[0]:
+                continue
+            _, out, _ = run(["arping", "-I", iface, "-b", "-c", "2", "-w", "3", gw], timeout=6)
+            replies = ARP_REPLY.findall(out)
+            macs = sorted({m.lower() for m, _ in replies})
+            ms = min(float(t) for _, t in replies) if replies else None
+            db.execute("INSERT INTO arp VALUES(?,?,?,?,?)",
+                       (time.time(), iface, gw, ms, ",".join(macs)))
+            db.commit()
+            if len(macs) > 1 and alerted.get(iface) != macs:
+                alerted[iface] = macs
+                event("gateway_arp_conflict", iface, f"{gw} answered by {', '.join(macs)}",
+                      alert="Two devices claim to be the router",
+                      why=(f"More than one device answered for the router's address ({gw}). "
+                           "Traffic can go to the wrong device and drop. Often a second "
+                           "router, or a device set to the router's address by mistake."),
+                      db=db)
+        time.sleep(max(1, every - (time.time() - t0)))
+
+
 # ---------------------------------------------------------------- backhaul
 def peer_lan_ip(peer):
     """Ask the peer unit (over Tailscale) for its wired LAN address; cache it so the
@@ -252,8 +396,13 @@ def main():
         (check_lan, probe_setting(conf, "lan_scan_interval_min") * 60),
         (check_speed, probe_setting(conf, "speedtest_interval_min") * 60),
         (check_backhaul, probe_setting(conf, "backhaul_interval_min") * 60),
+        (check_dhcp, probe_setting(conf, "dhcp_interval_min") * 60),
+        (check_lease, probe_setting(conf, "lease_interval_s")),
     ]
     heavy = (check_speed, check_backhaul)
+    arp_every = probe_setting(conf, "arp_interval_s")
+    if arp_every > 0:
+        threading.Thread(target=arp_loop, args=(arp_every,), daemon=True).start()
 
     def first_delay(f, every):
         if f is check_state:

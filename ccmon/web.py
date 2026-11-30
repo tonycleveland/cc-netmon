@@ -9,8 +9,8 @@ import zipfile
 
 from flask import Flask, Response, jsonify, redirect, render_template, request
 
-from common import (EVENT_LABELS, ROLES, connect, csv_list, fetch_peer, fmt_dur, fmt_ts,
-                    iface_ipv4, jitter, load_conf, meta_get, role, unit_name)
+from common import (EVENT_LABELS, ROLES, arp_state, connect, csv_list, fetch_peer, fmt_dur,
+                    fmt_ts, iface_ipv4, jitter, load_conf, meta_get, role, unit_name)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, template_folder=os.path.join(BASE, "templates"),
@@ -220,14 +220,51 @@ def build_report(con):
                     "median": statistics.median(worst) if worst else None,
                     "min": worst[0] if worst else None}
 
+    net = address_checks(con, start, events)
     conf = load_conf()
     my_role = role(conf)
     combined = combine(conf, my_role, events, start)
-    findings = diagnose(per_iface, events, my_role, backhaul, combined)
+    findings = diagnose(per_iface, events, my_role, backhaul, combined, net)
     return dict(start=start, end=now, span=span, per_iface=per_iface, speed=speed, dns=dns,
                 wifi=wifi, devices=devices, events=events, findings=findings, role=my_role,
-                backhaul=backhaul, combined=combined,
+                backhaul=backhaul, combined=combined, net=net,
                 other=[e for e in events if e["kind"] not in OUTAGE_KINDS])
+
+
+def address_checks(con, start, events):
+    """Summaries of the DHCP server check, this unit's own lease, and the gateway ARP check."""
+    count = lambda kind: len([e for e in events if e["kind"] == kind])
+    out = {"multi": count("dhcp_multi_server"), "no_answer": count("dhcp_no_answer"),
+           "lost": count("dhcp_lease_lost"), "late": count("dhcp_renew_late"),
+           "arp_conflict": count("gateway_arp_conflict")}
+
+    rows = con.execute("SELECT ts, server, ms, error FROM dhcp WHERE ts>=?", (start,)).fetchall()
+    out["dhcp"] = None
+    if rows:
+        ms = sorted(r[2] for r in rows if r[2] is not None)
+        servers = sorted({r[1] for r in rows if r[1]})
+        out["dhcp"] = {"checks": len({r[0] for r in rows}), "servers": servers,
+                       "failed": len({r[0] for r in rows if r[3]}),
+                       "median": statistics.median(ms) if ms else None}
+
+    rows = con.execute("SELECT ts, iface, server, lease_s FROM leases WHERE ts>=? ORDER BY ts",
+                       (start,)).fetchall()
+    out["lease"] = None
+    if rows:
+        first = {}
+        for r in rows:
+            first.setdefault(r[1], r[0])
+        renew = [r for r in rows if r[0] != first[r[1]]]  # first row per interface = first sight
+        outs = [e for e in events if e["kind"] in OUTAGE_KINDS and e["kind"] != "link_down"]
+        near = [e for e in outs if any(r[1] == e["iface"] and e["ts_start"] - 60 <= r[0] <= e["end"] + 60
+                                       for r in renew)]
+        out["lease"] = {"renewals": len(renew), "lease_s": rows[-1][3], "server": rows[-1][2],
+                        "near_outage": len(near)}
+
+    gw = [e for e in events if e["kind"] == "gateway_down" and e["iface"] == "eth0" and e["dur"] >= 3]
+    states = [arp_state(con, e["iface"], e["ts_start"], e["end"]) for e in gw]
+    out["arp"] = {"outages": len(gw), "alive": states.count("alive"), "silent": states.count("silent")}
+    return out
 
 
 def overlaps(a, others, slack=5):
@@ -244,7 +281,50 @@ def verdict_of(e, combined):
     return None
 
 
-def diagnose(per_iface, events, my_role="gateway", backhaul=None, combined=None):
+def address_findings(net):
+    """Findings from the DHCP, lease and ARP checks (problems only)."""
+    f = []
+    if not net:
+        return f
+    d, lease, arp = net["dhcp"], net["lease"], net["arp"]
+    if net["multi"]:
+        names = " and ".join(d["servers"]) if d and len(d["servers"]) > 1 else "two devices"
+        f.append(("gateway", f"More than one device on your network was handing out network "
+                             f"addresses (DHCP): {names}. Devices can end up on the wrong network "
+                             "or behind two routers (double NAT), a common cause of dropped video "
+                             "calls. Usually one of them should be switched to bridge mode."))
+    if net["no_answer"]:
+        f.append(("gateway", f"{net['no_answer']} time(s) the network's address server (DHCP) didn't "
+                             "answer our check. Devices that connect or reconnect at those moments "
+                             "can't get online until it recovers."))
+    if net["lost"]:
+        f.append(("gateway", f"The monitor lost its own network address {net['lost']} time(s) while "
+                             "still connected. Other devices were likely affected the same way."))
+    elif net["late"]:
+        f.append(("loss", f"The monitor was slow to renew its network address {net['late']} time(s). "
+                          "That's a sign the address server (DHCP) was struggling."))
+    if lease and lease["near_outage"]:
+        f.append(("gateway", f"{lease['near_outage']} outage(s) started within a minute of the monitor "
+                             "renewing its network address. If drops keep lining up with renewals, "
+                             "the address server or its lease settings are worth checking."))
+    if net["arp_conflict"]:
+        f.append(("gateway", f"{net['arp_conflict']} time(s) two devices answered for the router's "
+                             "address. Traffic can go to the wrong device and drop. Usually a second "
+                             "router, or a device set to the router's address by mistake."))
+    def of(n):
+        return ("Every time the router stopped answering" if n == arp["outages"] else
+                f"In {n} of the {arp['outages']} times the router stopped answering")
+    if arp["alive"]:
+        f.append(("gateway", f"{of(arp['alive'])}, it still answered basic network checks (ARP). It "
+                             "was powered on and connected but not responding normally, a sign of an "
+                             "overloaded or failing router rather than a power or cable problem."))
+    if arp["silent"]:
+        f.append(("gateway", f"{of(arp['silent'])}, it didn't answer basic network checks (ARP) "
+                             "either, so it was off or rebooting, or the connection to it was cut."))
+    return f
+
+
+def diagnose(per_iface, events, my_role="gateway", backhaul=None, combined=None, net=None):
     """Plain-language findings for this unit, following the call-drop runbook (Track B)."""
     f = []
     eth = [e for e in events if e["iface"] == "eth0" and e["kind"] in OUTAGE_KINDS and e["dur"] >= 3]
@@ -298,7 +378,8 @@ def diagnose(per_iface, events, my_role="gateway", backhaul=None, combined=None)
             f.append(("wifi", f"Wi-Fi lost its connection {len(solo)} time(s) while the wired "
                               "connection was fine. That points to Wi-Fi coverage at this spot, "
                               "not the internet service."))
-    tgt = [t for p in per_iface.values() for t in p["targets"] if t["loss"] and t["loss"] > 1]
+    f += address_findings(net)
+    tgt =[t for p in per_iface.values() for t in p["targets"] if t["loss"] and t["loss"] > 1]
     if tgt and not (inet or gw or f):
         f.append(("loss", "No full outages, but packet loss above 1% was measured. Video calls "
                           "notice loss well before web browsing does."))
@@ -390,7 +471,8 @@ def export():
     con = db()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for table in ("events", "pings", "speedtests", "dns", "wifi", "devices", "meta"):
+        for table in ("events", "pings", "speedtests", "dns", "wifi", "devices", "backhaul",
+                      "dhcp", "leases", "arp", "meta"):
             s = io.StringIO()
             cur = con.execute(f"SELECT * FROM {table}")
             w = csv.writer(s)

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from common import (Alerter, active_interfaces, connect, csv_list, fmt_dur,
+from common import (Alerter, active_interfaces, arp_state, connect, csv_list, fmt_dur,
                     fmt_span, iface_gateway, iface_label, load_conf, role)
 
 REPLY = re.compile(r"^\[(\d+\.\d+)\].*icmp_seq=(\d+).*time=([\d.]+) ms")
@@ -24,7 +24,16 @@ alerter = Alerter(conf)
 UNIT_ROLE = role(conf)
 
 
-def outage_alert(kind, iface, ts_start, ts_end):
+ARP_NOTE = {
+    "alive": ("The router still answered basic network checks (ARP) the whole time, so "
+              "the connection to it held and it was powered on, but it wasn't responding "
+              "normally: likely overloaded or frozen rather than rebooting."),
+    "silent": ("The router didn't answer basic network checks (ARP) either, so it was off "
+               "or rebooting, or the connection to it was cut."),
+}
+
+
+def outage_alert(kind, iface, ts_start, ts_end, db=None):
     """Title + self-explanatory body for an outage that just ended."""
     dur, where = fmt_dur(ts_end - ts_start), iface_label(iface)
     wifi = not iface.startswith("eth")
@@ -46,6 +55,11 @@ def outage_alert(kind, iface, ts_start, ts_end):
         else:
             why = ("The router itself most likely rebooted or froze, or lost power. "
                    "Check its event history.")
+        arp = arp_state(db, iface, ts_start, ts_end) if db else None
+        if arp == "alive":    # the link held, so it wasn't backhaul, Wi-Fi or power
+            why = ARP_NOTE["alive"]
+        elif arp == "silent":
+            why += " " + ARP_NOTE["silent"]
     return title, f"{what}\n{fmt_span(ts_start, ts_end)}.\n{why}"
 
 buf, buf_lock = [], threading.Lock()
@@ -139,7 +153,7 @@ def outage_watcher():
                     con.commit()
                     dur = now - ts_start
                     if dur >= MIN_ALERT_S:
-                        title, body = outage_alert(kind, iface, ts_start, now)
+                        title, body = outage_alert(kind, iface, ts_start, now, db=con)
                         alerter.send(title, body, priority="high", tags="rotating_light")
 
 

@@ -14,7 +14,8 @@ screenshots every page.
 Expected result of the seeded scenario (the regression test for diagnosis logic):
     1x internet line   - both units lose the internet, router stays up
     2x backhaul        - only the satellite loses the router
-    1x main router     - both units lose the router
+    1x main router     - both units lose the router (a reboot: ARP silent too)
+plus, on the gateway unit, one DHCP check that found two address servers.
 """
 import argparse
 import importlib
@@ -70,6 +71,31 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
         if wifi:
             con.execute("INSERT INTO wifi VALUES(?,?,?,?,?,?)",
                         (ts, "Smith", "aa:bb:cc:00:00:0" + str(k % 2), -60 - random.random() * 10, 5180, 400))
+    # address checks: 15-min DHCP checks (gateway), lease renewals every 12 h, ARP every 60 s.
+    # The router outage (T3) is a reboot, so ARP goes silent during it.
+    if role == "gateway":
+        for k in range(96):
+            ts = start + k * 900 + 30
+            offers = [("192.168.4.1", "aa:bb:cc:00:00:01", "192.168.4.20", "192.168.4.1")]
+            if k == 40:  # the ISP router briefly hands out addresses too
+                offers.append(("192.168.1.1", "dd:ee:ff:00:00:01", "192.168.1.50", "192.168.1.1"))
+            for srv, mac, ip, gw in offers:
+                con.execute("INSERT INTO dhcp VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (ts, "eth0", srv, mac, ip, gw, gw, 86400, random.uniform(3, 40), None))
+        con.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
+                    (start + 40 * 900 + 30, start + 40 * 900 + 30, "dhcp_multi_server", "eth0",
+                     "192.168.4.1 (aa:bb:cc:00:00:01) offered 192.168.4.20, router 192.168.4.1; "
+                     "192.168.1.1 (dd:ee:ff:00:00:01) offered 192.168.1.50, router 192.168.1.1"))
+    for k in range(3):
+        con.execute("INSERT INTO leases VALUES(?,?,?,?,?,?)",
+                    (start + 60 + k * 43200, "eth0", "192.168.4.1", "192.168.4.20", 86400,
+                     start + 60 + k * 43200 + 86400))
+    down = [(start + a, start + b) for a, b, k, i in events if k == "gateway_down"]
+    con.executemany("INSERT INTO arp VALUES(?,?,?,?,?)",
+                    [(t, "eth0", "192.168.4.1",
+                      None if any(a <= t <= b for a, b in down) else random.uniform(0.4, 2),
+                      "" if any(a <= t <= b for a, b in down) else "aa:bb:cc:00:00:01")
+                     for t in range(int(start), int(now), 60)])
     if backhaul:
         for k in range(20):
             con.execute("INSERT INTO backhaul VALUES(?,?,?,?,?,?,?)",
@@ -114,6 +140,12 @@ def main():
         for want in ("Internet line (ISP / modem / ONT)", "Satellite lost its link", "Main router rebooted"):
             found = want in rep
             print(f"combined view has '{want}': {found}")
+            ok &= found
+        rep = urllib.request.urlopen("http://127.0.0.1:8101/report").read().decode()
+        for want in ("handing out network addresses (DHCP): 192.168.1.1 and 192.168.4.1",
+                     "didn&#39;t answer basic network checks (ARP) either", "2 servers"):
+            found = want in rep
+            print(f"gateway report has '{want}': {found}")
             ok &= found
         if args.shots:
             from playwright.sync_api import sync_playwright

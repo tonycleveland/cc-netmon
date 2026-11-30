@@ -21,7 +21,9 @@ DEFAULTS = {
     "ping": {"targets": "1.1.1.1,8.8.8.8", "outage_seconds": "3"},
     "probe": {"state_interval_s": "10", "dns_names": "microsoft.com,google.com",
               "dns_interval_s": "auto", "speedtest_interval_min": "auto",
-              "lan_scan_interval_min": "auto", "backhaul_interval_min": "auto"},
+              "lan_scan_interval_min": "auto", "backhaul_interval_min": "auto",
+              "dhcp_interval_min": "auto", "lease_interval_s": "auto",
+              "arp_interval_s": "auto"},
     "alerts": {"ntfy_url": "https://ntfy.sh", "ntfy_topic": "",
                "min_outage_seconds": "10"},
     "web": {"port": "80"},
@@ -42,6 +44,12 @@ CREATE TABLE IF NOT EXISTS devices(mac TEXT PRIMARY KEY, ip TEXT, vendor TEXT,
     first_seen REAL, last_seen REAL);
 CREATE TABLE IF NOT EXISTS backhaul(ts REAL, peer TEXT, peer_ip TEXT, to_peer_mbps REAL,
     from_peer_mbps REAL, retransmits INTEGER, error TEXT);
+CREATE TABLE IF NOT EXISTS dhcp(ts REAL, iface TEXT, server TEXT, server_mac TEXT,
+    offered_ip TEXT, router TEXT, dns TEXT, lease_s REAL, ms REAL, error TEXT);
+CREATE TABLE IF NOT EXISTS leases(ts REAL, iface TEXT, server TEXT, ip TEXT, lease_s REAL,
+    expiry REAL);
+CREATE TABLE IF NOT EXISTS arp(ts REAL, iface TEXT, target TEXT, ms REAL, macs TEXT);
+CREATE INDEX IF NOT EXISTS arp_ts ON arp(ts);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -60,6 +68,12 @@ EVENT_LABELS = {
     "dns_fail": "DNS lookups failing",
     "speedtest_fail": "Speed test failed",
     "backhaul_fail": "Backhaul throughput test failed",
+    "dhcp_multi_server": "More than one device handing out addresses (DHCP)",
+    "dhcp_no_answer": "Address server (DHCP) didn't answer",
+    "dhcp_server_change": "Address server (DHCP) changed",
+    "dhcp_lease_lost": "Monitor lost its network address",
+    "dhcp_renew_late": "Monitor's address renewal overdue",
+    "gateway_arp_conflict": "Two devices claim to be the router",
     "note": "Note",
 }
 
@@ -73,9 +87,11 @@ ROLES = {
 # the gateway unit (or load the backhaul it is trying to measure).
 ROLE_DEFAULTS = {
     "gateway": {"dns_interval_s": 60, "speedtest_interval_min": 120,
-                "lan_scan_interval_min": 10, "backhaul_interval_min": 0},
+                "lan_scan_interval_min": 10, "backhaul_interval_min": 0,
+                "dhcp_interval_min": 15, "lease_interval_s": 30, "arp_interval_s": 10},
     "satellite": {"dns_interval_s": 0, "speedtest_interval_min": 0,
-                  "lan_scan_interval_min": 0, "backhaul_interval_min": 60},
+                  "lan_scan_interval_min": 0, "backhaul_interval_min": 60,
+                  "dhcp_interval_min": 0, "lease_interval_s": 30, "arp_interval_s": 10},
 }
 
 
@@ -243,6 +259,17 @@ class Alerter:
                 except Exception:
                     break  # still offline; retry later
             time.sleep(15)
+
+
+def arp_state(con, iface, t0, t1):
+    """Did the router answer ARP while it ignored pings? 'alive' (>=80% of ARP checks
+    answered), 'silent' (none answered), or None (mixed, or too few checks)."""
+    rows = con.execute("SELECT ms FROM arp WHERE iface=? AND ts BETWEEN ? AND ?",
+                       (iface, t0, t1)).fetchall()
+    if len(rows) < 2:
+        return None
+    ok = sum(1 for r in rows if r[0] is not None)
+    return "alive" if ok >= 0.8 * len(rows) else "silent" if ok == 0 else None
 
 
 def jitter(rtts):

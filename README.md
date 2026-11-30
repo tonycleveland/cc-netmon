@@ -12,8 +12,11 @@ over Tailscale. No router changes needed.
 |---|---|
 | 1 s | Ping gateway, 1.1.1.1, 8.8.8.8 on the cable (eth0), and on Wi-Fi (wlan0) once Wi-Fi is set up |
 | 10 s | Link up/down, IP, gateway IP and MAC, DNS servers, Wi-Fi access point and signal |
+| 10 s | Router ARP check: who answers for the router's address (catches two devices claiming it, and tells "router frozen" from "router off") |
+| 30 s | The monitor's own address lease (DHCP): renewals, overdue renewals, lost address. Reads it from the Pi; no network traffic |
 | 60 s | DNS lookup time (microsoft.com, google.com) |
 | 10 min | LAN device scan: new devices, two devices on one IP |
+| 15 min | DHCP server check: asks for an address (never takes one) and records every server that answers. Catches two DHCP servers, none answering, or the server changing |
 | 2 h | Speed test (LibreSpeed). Set `speedtest_interval_min = 0` to turn off |
 
 Outages are classified the same way as Track B of the eero call-drop runbook:
@@ -33,6 +36,9 @@ Each unit has a **role**, set on the setup page (or `--role` in the installer):
 | DNS timing | Every 60 s | Off (same DNS server, same path) |
 | LAN device scan | Every 10 min | Off (same network; it would double the scan traffic) |
 | Backhaul throughput (iperf3 to the gateway unit) | Acts as the target | Every 60 min |
+| DHCP server check | Every 15 min | Off (same network, same DHCP servers) |
+| Own address lease | Every 30 s | Every 30 s |
+| Router ARP check | Every 10 s | Every 10 s. Shows whether the router stayed reachable across the mesh |
 
 Every "auto" value in `/etc/ccmon/ccmon.conf` follows the role. Put a number
 there to override, or 0 to turn a test off. Speed and backhaul tests start
@@ -143,8 +149,14 @@ outage the Pi can't send anything.
 | **Lost the main router** (router unit, wired) | The router itself rebooted, froze or lost power. |
 | **Lost the main router** (satellite unit, wired) | The mesh link between that satellite and the main router dropped. If the router unit sent the same alert at the same time, the router went down instead. |
 | **Lost the main router** (Wi-Fi) | Wi-Fi coverage or access-point problem, if the wired connection stayed fine. |
+| … "still answered basic network checks (ARP)" | Added to any "Lost the main router" alert when the router kept answering ARP: it was on and connected but frozen or overloaded. |
 | **The network's router changed** / **Router hardware changed** | A router was added, swapped or reset, or two devices are acting as the router. |
 | **Two devices share one IP address** | Can cause random drops for those devices. Often a fixed-IP device or a second router. |
+| **Two devices are handing out addresses** | Two DHCP servers, e.g. the ISP router and the eero both acting as routers. Causes double NAT and devices on the wrong network. Put one in bridge mode. |
+| **Address server not answering** | Nothing answered the DHCP check. Devices that reconnect now may not get online. Only sent if a server answered earlier in the test. |
+| **Address server changed** | A different device is now handing out addresses: a router was swapped or reset, or a second one took over. |
+| **Monitor lost its network address** | The Pi's DHCP lease went away while still connected. Other devices are likely affected too. |
+| **Two devices claim to be the router** | More than one device answered ARP for the router's address. |
 
 Outages shorter than `min_outage_seconds` (10 s by default) are logged but
 don't send an alert.
@@ -261,6 +273,8 @@ Command-line equivalents (over `ssh cc-netmon-1`, or `cc-netmon-2`): `sudo ccmon
   battery (~$5) clips onto the board and fixes this.
 - **Speed tests use real bandwidth** and could disturb a live call. Every
   2 hours is the default. Lower it only if speed is the complaint.
+- **Some routers ignore the DHCP check.** If no server answers from the start of a
+  test, the unit logs a note and never alerts on it.
 - **It sees only its own port.** It can't see Wi-Fi problems at other spots
   in the house, or traffic from other devices. It records no traffic content.
 - **Device list** may show phones more than once (private/random MAC

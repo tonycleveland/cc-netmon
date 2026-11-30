@@ -26,6 +26,19 @@
   outage, 1m 35s"). Router-change and IP-conflict alerts got plain wording too.
   Tapping an alert opens the unit's dashboard. Alerts are published to ntfy as JSON,
   so any character in a title is safe. README gains "What the alerts mean".
+- New address checks (settings `dhcp_interval_min`, `lease_interval_s`, `arp_interval_s`;
+  `auto` follows the role):
+  - DHCP server check (gateway, every 15 min): one DISCOVER, records every server that
+    offers. Events/alerts for two servers, no answer, server changed.
+  - Own address lease (both, every 30 s, no traffic): logs renewals; events for a lost
+    lease (alert) or an overdue renewal.
+  - Router ARP check (both, every 10 s, own thread): events/alert when two devices
+    answer for the router. "Lost the main router" alerts and the report now say
+    whether the router kept answering ARP (frozen) or not (off / link cut).
+  - New tables `dhcp`, `leases`, `arp` (also in the raw-data export, which now
+    includes `backhaul` too). Report gains DHCP and lease tiles and findings.
+  - Installer adds `iputils-arping`. Simulator seeds the new data and `--check`
+    asserts the DHCP and ARP findings.
 
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.
