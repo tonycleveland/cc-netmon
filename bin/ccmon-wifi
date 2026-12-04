@@ -1,26 +1,100 @@
 #!/bin/bash
 # Join the customer's Wi-Fi as a second vantage point (power saving off).
-# Usage: sudo ccmon-wifi "SSID"            (prompts for password)
-#        sudo ccmon-wifi --stdin "SSID"    (password on stdin; used by the web setup page)
+# Usage: sudo ccmon-wifi "SSID"                     (prompts for password)
+#        sudo ccmon-wifi --stdin [--hidden] -- "SSID"  (password on stdin; used by the setup page)
 #        sudo ccmon-wifi --remove
-set -euo pipefail
+#
+# Checks the network is visible and the password looks valid before trying, says
+# in plain words why a join failed, and never leaves a failed profile behind (a
+# saved profile is what tells the monitor to log Wi-Fi). Exit 0 = joined.
+set -uo pipefail
 NAME=ccmon-wifi
+IF=wlan0
+HELPER=/opt/ccmon/ccmon/wifiscan.py
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
-if [ "${1:-}" = "--remove" ]; then nmcli connection delete "$NAME" >/dev/null 2>&1 && echo "Wi-Fi forgotten." || echo "No Wi-Fi was saved."; exit 0; fi
-STDIN=0; if [ "${1:-}" = "--stdin" ]; then STDIN=1; shift; fi
-SSID="${1:?usage: ccmon-wifi SSID}"
+
+fail() {
+  nmcli connection delete "$NAME" >/dev/null 2>&1 || true
+  echo "Not connected: $*"
+  echo "Nothing was saved, so the monitor carries on with the wired connection only."
+  exit 1
+}
+
+if [ "${1:-}" = "--remove" ]; then
+  if nmcli connection delete "$NAME" >/dev/null 2>&1; then echo "Wi-Fi forgotten."; else echo "No Wi-Fi was saved."; fi
+  exit 0
+fi
+STDIN=0; HIDDEN=0
+while [ $# -gt 0 ]; do case "$1" in
+  --stdin) STDIN=1; shift;; --hidden) HIDDEN=1; shift;; --) shift; break;; *) break;; esac; done
+SSID="${1:-}"
+[ -n "$SSID" ] || { echo "usage: ccmon-wifi [--stdin] [--hidden] SSID"; exit 2; }
 if [ $STDIN = 1 ]; then IFS= read -r PASS || true; else read -rsp "Password for $SSID (blank if open): " PASS; echo; fi
+
+[ -e "/sys/class/net/$IF" ] || fail "this Pi has no Wi-Fi adapter ($IF)."
+if [ -n "$PASS" ] && { [ ${#PASS} -lt 8 ] || [ ${#PASS} -gt 63 ]; }; then
+  fail "Wi-Fi passwords are 8 to 63 characters, and this one is ${#PASS}. Check it and try again."
+fi
 nmcli connection delete "$NAME" >/dev/null 2>&1 || true
 nmcli radio wifi on
-nmcli connection add type wifi ifname wlan0 con-name "$NAME" ssid "$SSID" \
-  wifi.powersave 2 ipv4.route-metric 600 ipv6.route-metric 600 connection.autoconnect yes >/dev/null
+
+# 1. Is the network visible from here? What security does it use?
+SCAN=$(nmcli -t -f SSID,SIGNAL,SECURITY device wifi list ifname "$IF" --rescan yes 2>/dev/null)
+IFS=$'\x1f' read -r STATE A B < <(printf '%s\n' "$SCAN" | python3 "$HELPER" "$SSID")
+SEC=psk; SIG=""
+if [ "$STATE" = FOUND ]; then
+  SEC=$A; SIG=$B
+elif [ $HIDDEN = 0 ]; then
+  MSG="the Pi can't see a Wi-Fi network called '$SSID' from where it is."
+  [ -n "$A" ] && MSG="$MSG Did you mean '$A'? Names must match exactly, including capitals."
+  if [ -n "$B" ]; then MSG="$MSG Networks it can see: $B."; else MSG="$MSG It can't see any networks at all. Is it too far from the router?"; fi
+  fail "$MSG If the network is hidden, tick 'Hidden network' and try again."
+fi
+case "$SEC" in
+  enterprise) fail "'$SSID' uses a company-style login (802.1X), which the monitor doesn't support.";;
+  open) [ -n "$PASS" ] && echo "Note: '$SSID' is an open network, so the password was ignored."; PASS="";;
+  *) [ -n "$PASS" ] || fail "'$SSID' needs a password.";;
+esac
+
+# 2. Create the profile and connect.
+KEYMGMT=wpa-psk; [ "$SEC" = sae ] && KEYMGMT=sae
+nmcli connection add type wifi ifname "$IF" con-name "$NAME" ssid "$SSID" \
+  wifi.powersave 2 wifi.hidden "$([ $HIDDEN = 1 ] && echo yes || echo no)" \
+  ipv4.route-metric 600 ipv6.route-metric 600 connection.autoconnect yes >/dev/null \
+  || fail "couldn't create the Wi-Fi profile."
 if [ -n "$PASS" ]; then
-  nmcli connection modify "$NAME" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS"
+  nmcli connection modify "$NAME" wifi-sec.key-mgmt "$KEYMGMT" wifi-sec.psk "$PASS" \
+    || fail "couldn't save the password."
 fi
-if nmcli --wait 45 connection up "$NAME" >/dev/null 2>&1; then
-  iw dev wlan0 set power_save off 2>/dev/null || true
-  echo "Joined '$SSID'. $(iw dev wlan0 link | grep -E 'Connected|signal|freq' | tr -s ' ' | tr '\n' ' ')"
-  echo "Wi-Fi logging starts within 30 seconds."
-else
-  echo "Could not join '$SSID'. Check the password and that the Pi is in range."; exit 1
+OUT=$(nmcli --wait 45 connection up "$NAME" 2>&1); RC=$?
+if [ $RC -ne 0 ]; then
+  case "$OUT" in
+    *"Secrets were required"*|*"no-secrets"*|*"802.1X supplicant"*|*"supplicant-disconnect"*)
+      fail "the password for '$SSID' was not accepted. Check it (it's case-sensitive) and try again.";;
+    *"IP configuration could not be reserved"*|*"ip-config-unavailable"*)
+      fail "joined '$SSID', but the router didn't give the Pi a network address (DHCP). The password is right. The router's address server may be full or not answering, which is worth noting for this job.";;
+    *"could not be found"*|*"No network with SSID"*|*"ssid-not-found"*)
+      fail "'$SSID' disappeared while connecting. The Pi may be at the edge of its range.";;
+    *"Timeout"*|*"timed out"*)
+      fail "gave up after 45 seconds. The signal may be too weak${SIG:+ ($SIG%)}, or the password may be wrong.";;
+    *)
+      fail "Wi-Fi said: $(printf '%s' "$OUT" | tr '\n' ' ' | sed 's/^Error: //')";;
+  esac
 fi
+
+# 3. Joined. Check it has an address and a router, then report.
+for _ in $(seq 10); do ip -4 -o addr show dev "$IF" | grep -q inet && break; sleep 1; done
+IP=$(ip -4 -o addr show dev "$IF" | awk '{print $4}' | head -1)
+[ -n "$IP" ] || fail "joined '$SSID' but didn't get a network address."
+GW=$(ip -4 route show default dev "$IF" | awk '/via/ {print $3; exit}')
+iw dev "$IF" set power_save off 2>/dev/null || true
+LINK=$(iw dev "$IF" link)
+AP=$(printf '%s' "$LINK" | awk '/Connected to/ {print $3}')
+FREQ=$(printf '%s' "$LINK" | awk '/freq:/ {print int($2)}')
+DBM=$(printf '%s' "$LINK" | awk '/signal:/ {print $2}')
+BAND="2.4 GHz"; [ "${FREQ:-0}" -ge 4900 ] && BAND="5 GHz"; [ "${FREQ:-0}" -ge 5925 ] && BAND="6 GHz"
+echo "Joined '$SSID'."
+echo "Access point $AP, $BAND, signal ${DBM:-?} dBm. Address $IP${GW:+, router $GW}."
+[ -n "$GW" ] || echo "Warning: no router address on Wi-Fi yet, so router checks on Wi-Fi will wait for one."
+[ -n "$DBM" ] && [ "$DBM" -lt -75 ] && echo "Warning: the signal is weak here, so expect some loss on the Wi-Fi graphs."
+echo "Wi-Fi logging starts within 30 seconds."

@@ -11,7 +11,7 @@ import threading
 import time
 
 from common import (Alerter, active_interfaces, arp_state, connect, csv_list, fmt_dur,
-                    fmt_span, iface_gateway, iface_label, load_conf, role)
+                    fmt_span, iface_gateway, iface_label, iface_ready, load_conf, role)
 
 REPLY = re.compile(r"^\[(\d+\.\d+)\].*icmp_seq=(\d+).*time=([\d.]+) ms")
 NOANSWER = re.compile(r"^\[(\d+\.\d+)\] no answer yet for icmp_seq=(\d+)")
@@ -65,9 +65,19 @@ def outage_alert(kind, iface, ts_start, ts_end, db=None):
 buf, buf_lock = [], threading.Lock()
 last_ok = {}          # (iface, role) -> ts of last good reply; role = "gateway" | "internet"
 started = {}          # iface -> start ts (grace period)
+# Wi-Fi only: is it associated with an address? While it isn't, pings are not
+# recorded and no router/internet outages are raised: that's "Wi-Fi not
+# connected" (logged and alerted by the probe), not the router being down.
+link_ok = {}          # iface -> bool
+
+
+def is_wifi(iface):
+    return iface.startswith("wl")
 
 
 def record(ts, iface, target, rtt, role):
+    if is_wifi(iface) and not link_ok.get(iface):
+        return
     with buf_lock:
         buf.append((ts, iface, target, rtt))
         if rtt is not None:
@@ -126,17 +136,29 @@ def outage_watcher():
     """Turns reachability into open/closed events and alerts."""
     con = connect()
     open_ev = {}  # (iface, kind) -> (event id, ts_start)
+    next_link_check = 0
     while True:
         time.sleep(1)
         now = time.time()
+        if now >= next_link_check:
+            next_link_check = now + 5
+            for iface in [i for i in started if is_wifi(i)]:
+                ready = iface_ready(iface)
+                if ready and not link_ok.get(iface):  # (re)connected: fresh grace period
+                    for k in [k for k in last_ok if k[0] == iface]:
+                        del last_ok[k]
+                    started[iface] = now
+                link_ok[iface] = ready
         for iface, t0 in list(started.items()):
-            if now - t0 < 15:  # grace period after start-up
+            no_link = is_wifi(iface) and not link_ok.get(iface)
+            if now - t0 < 15 and not no_link:  # grace period after start-up
                 continue
             gw_age = now - last_ok.get((iface, "gateway"), t0)
             in_age = now - last_ok.get((iface, "internet"), t0)
-            gw_down = gw_age > OUTAGE_S
+            gw_down = gw_age > OUTAGE_S and not no_link
             # internet-only outage = gateway answers but no internet target does
-            states = {"gateway_down": gw_down, "internet_down": (in_age > OUTAGE_S) and not gw_down}
+            states = {"gateway_down": gw_down,
+                      "internet_down": (in_age > OUTAGE_S) and not gw_down and not no_link}
             for kind, down in states.items():
                 key = (iface, kind)
                 if down and key not in open_ev:
@@ -152,7 +174,9 @@ def outage_watcher():
                     con.execute("UPDATE events SET ts_end=? WHERE id=?", (now, ev_id))
                     con.commit()
                     dur = now - ts_start
-                    if dur >= MIN_ALERT_S:
+                    # ended because Wi-Fi dropped: the probe's "Wi-Fi disconnected"
+                    # alert covers it, so don't also blame the router
+                    if dur >= MIN_ALERT_S and not no_link:
                         title, body = outage_alert(kind, iface, ts_start, now, db=con)
                         alerter.send(title, body, priority="high", tags="rotating_light")
 

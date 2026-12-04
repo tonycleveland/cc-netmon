@@ -26,7 +26,7 @@ DEFAULTS = {
               "dns_interval_s": "auto", "speedtest_interval_min": "auto",
               "lan_scan_interval_min": "auto", "backhaul_interval_min": "auto",
               "dhcp_interval_min": "auto", "lease_interval_s": "auto",
-              "arp_interval_s": "auto"},
+              "arp_interval_s": "auto", "busy_max_interval_h": "12"},
     "alerts": {"ntfy_url": "https://ntfy.sh", "ntfy_topic": "",
                "min_outage_seconds": "10"},
     "web": {"port": "80"},
@@ -61,6 +61,7 @@ EVENT_LABELS = {
     "internet_down": "Internet unreachable (gateway still up)",
     "gateway_down": "Router/gateway unreachable",
     "link_down": "Network cable / Wi-Fi link down",
+    "link_speed_change": "Monitor's cable connection speed changed",
     "ip_change": "Monitor's IP address changed",
     "gateway_change": "Default gateway changed",
     "gateway_mac_change": "Gateway hardware (MAC) changed",
@@ -109,7 +110,14 @@ def probe_setting(conf, key):
 
 
 def unit_name():
-    return socket.gethostname()
+    # CCMON_UNIT / CCMON_NOW are set only by tools/replay_export.py, to show an
+    # old export under its real unit name and as of the moment it was taken.
+    return os.environ.get("CCMON_UNIT") or socket.gethostname()
+
+
+def now():
+    """Current time, or the frozen end of a replayed export (CCMON_NOW)."""
+    return float(os.environ.get("CCMON_NOW") or time.time())
 
 
 def app_version():
@@ -175,6 +183,34 @@ def iface_gateway(iface):
     rc, out, _ = run(["ip", "-4", "route", "show", "default", "dev", iface])
     m = re.search(r"via (\d+\.\d+\.\d+\.\d+)", out)
     return m.group(1) if m else None
+
+
+FULL_SPEED_MBPS = 1000  # the Pi 5's port; anything less means a cable or port problem
+
+
+def iface_link_speed(iface):
+    """Negotiated wired speed and duplex, e.g. (1000, 'full'). (None, None) when the
+    link is down or the interface has no fixed speed (Wi-Fi)."""
+    try:
+        speed = int(open(f"/sys/class/net/{iface}/speed").read().strip())
+        duplex = open(f"/sys/class/net/{iface}/duplex").read().strip()
+    except (OSError, ValueError):
+        return None, None
+    return (speed, duplex) if speed > 0 else (None, None)
+
+
+def link_is_slow(speed, duplex):
+    return bool(speed) and (speed < FULL_SPEED_MBPS or duplex == "half")
+
+
+def iface_ready(iface):
+    """Link up and an IPv4 address assigned. For Wi-Fi: associated and has an address."""
+    try:
+        if open(f"/sys/class/net/{iface}/operstate").read().strip() != "up":
+            return False
+    except OSError:
+        return False
+    return bool(iface_ipv4(iface)[0])
 
 
 def wifi_configured(conf):
@@ -281,6 +317,40 @@ def arp_state(con, iface, t0, t1):
         return None
     ok = sum(1 for r in rows if r[0] is not None)
     return "alive" if ok >= 0.8 * len(rows) else "silent" if ok == 0 else None
+
+
+BUSY_WINDOW_S = 60          # look at this many seconds of the unit's own pings
+BUSY_BASELINE_S = 15 * 60   # compare latency with the median of the 15 min before that
+BUSY_LOST = 2               # this many lost pings to one target in the window = busy
+BUSY_RTT_FACTOR, BUSY_RTT_MIN_MS = 2.0, 15.0  # latency at least 2x and +15 ms = busy
+
+
+def network_busy(con, iface="eth0", now=None, targets=None):
+    """Before a heavy test: does the network look busy or struggling right now?
+    Uses only the pings this unit already records (optionally only `targets`, e.g.
+    ["gateway"] for the backhaul test, which never leaves the LAN).
+    Returns a plain reason, or None."""
+    now = now or time.time()
+    t0, tb = now - BUSY_WINDOW_S, now - BUSY_WINDOW_S - BUSY_BASELINE_S
+    for (target,) in con.execute("SELECT DISTINCT target FROM pings WHERE iface=? AND ts>=? "
+                                 "AND ts<=?", (iface, t0, now)).fetchall():
+        if targets and target not in targets:
+            continue
+        rows = [r[0] for r in con.execute("SELECT rtt_ms FROM pings WHERE iface=? AND target=? "
+                                          "AND ts>=? AND ts<=?", (iface, target, t0, now))]
+        lost = sum(1 for r in rows if r is None)
+        if lost >= BUSY_LOST:
+            return f"{lost} of {len(rows)} pings to {target} lost in the last minute"
+        ok = sorted(r for r in rows if r is not None)
+        base = sorted(r[0] for r in con.execute(
+            "SELECT rtt_ms FROM pings WHERE iface=? AND target=? AND ts>=? AND ts<? "
+            "AND rtt_ms IS NOT NULL", (iface, target, tb, t0)))
+        if len(ok) < 10 or len(base) < 60:
+            continue
+        recent, normal = ok[len(ok) // 2], base[len(base) // 2]
+        if recent >= normal * BUSY_RTT_FACTOR and recent >= normal + BUSY_RTT_MIN_MS:
+            return f"latency to {target} {recent:.0f} ms, normally {normal:.0f} ms"
+    return None
 
 
 def jitter(rtts):

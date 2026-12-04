@@ -19,6 +19,7 @@ plus, on the gateway unit, one DHCP check that found two address servers.
 """
 import argparse
 import importlib
+import json
 import os
 import random
 import shutil
@@ -52,6 +53,8 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
     now = time.time()
     start = now - 86400
     common.meta_set(con, "test_start", start)
+    # the gateway unit's cable came up at 10 Mb/s (as in the 2026-12-04 home test)
+    common.meta_set(con, "link_speed:eth0", "10/full" if role == "gateway" else "1000/full")
     base = 2 if role == "gateway" else 9
     ifaces = ["eth0"] + (["wlan0"] if wifi else [])
     rows = [(t, i, tg, None if random.random() < .002 else b * (3 if i == "wlan0" else 1)
@@ -117,7 +120,8 @@ def main():
     ap.add_argument("--shots", help="folder for page screenshots")
     ap.add_argument("--check", action="store_true", help="render all pages once and exit")
     args = ap.parse_args()
-    shutil.rmtree(SIM, ignore_errors=True)
+    for name in ("gateway", "satellite"):  # only our own folders: .sim/ also holds real exports
+        shutil.rmtree(os.path.join(SIM, name), ignore_errors=True)
     T1, T2, T3 = 10000, 40000, 70000
     gw = seed("gateway", "gateway", 8102, 8101,
               [(T1, T1 + 95, "internet_down", "eth0"), (T3, T3 + 180, "gateway_down", "eth0")],
@@ -132,7 +136,7 @@ def main():
         procs.append(subprocess.Popen([sys.executable, "web.py"], cwd=APP, env=env))
     time.sleep(2.5)
     pages = ["/", "/report", "/setup", "/api/info", "/api/status", "/api/network", "/api/series?hours=0",
-             "/api/outages?since=0", "/export.zip"]
+             "/api/outages?since=0", "/api/report", "/export.zip"]
     ok = True
     try:
         for port in (8101, 8102):
@@ -143,6 +147,11 @@ def main():
                     code = e
                 print(f":{port}{p} -> {code}")
                 ok &= code == 200
+        for port, want in ((8101, 10), (8102, 1000)):
+            net = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/network").read())
+            got = next((i["link_speed"] for i in net["ifaces"] if i["iface"] == "eth0"), None)
+            print(f":{port} eth0 link speed {got} Mb/s (expected {want}): {got == want}")
+            ok &= got == want
         rep = urllib.request.urlopen("http://127.0.0.1:8102/report").read().decode()
         for want in ("Internet line (ISP / modem / ONT)", "Satellite lost its link", "Main router rebooted"):
             found = want in rep

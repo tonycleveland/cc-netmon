@@ -4,6 +4,14 @@ echo "== Unit: $(hostname)  role/peer: $(python3 -c "import sys;sys.path.insert(
 echo "== Version: $(cat /opt/ccmon/VERSION 2>/dev/null || echo unknown)"
 echo "== Services"; systemctl --no-pager --plain is-active ccmon-pinger ccmon-probe ccmon-web ccmon-iperf tailscaled | paste <(echo -e "pinger\nprobe\nweb\niperf\ntailscale") -
 echo "== Addresses"; ip -4 -br addr | grep -v '^lo'
+echo "== Cable link speed (should be 1000 Mb/s full)"
+for n in /sys/class/net/eth*; do
+  [ -e "$n" ] || continue
+  sp=$(cat "$n/speed" 2>/dev/null); dx=$(cat "$n/duplex" 2>/dev/null)
+  if [ -z "$sp" ] || [ "$sp" -le 0 ] 2>/dev/null; then echo "$(basename "$n"): link down"
+  elif [ "$sp" -lt 1000 ] || [ "$dx" = half ]; then echo "$(basename "$n"): $sp Mb/s $dx duplex  <-- SLOW: check the cable and port"
+  else echo "$(basename "$n"): $sp Mb/s $dx duplex"; fi
+done
 echo "== Tailscale"; tailscale status --self --peers=false 2>/dev/null | head -1; tailscale ip -4 2>/dev/null
 echo "== Clock synced: $(timedatectl show -p NTPSynchronized --value)  ($(date))"
 echo "== Last 10 events"

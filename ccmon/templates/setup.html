@@ -2,7 +2,8 @@
 {% block title %}Setup{% endblock %}
 {% block heading %}Monitor setup{% endblock %}
 {% block body %}
-{% if msg %}<div class="card mono" style="white-space:pre-wrap">{{ msg }}</div>{% endif %}
+{% if msg %}<div class="card{% if failed %} error{% endif %}" style="white-space:pre-wrap">{% if failed %}<b>That didn&#39;t work.</b>
+{% endif %}{{ msg }}</div>{% endif %}
 <div class="grid">
 <form class="card" method="post">
   <h2 style="margin-top:0">1. Start a new test</h2>
@@ -24,9 +25,14 @@
 <form class="card" method="post">
   <h2 style="margin-top:0">2. Wi-Fi vantage point (optional)</h2>
   <p class="muted">Joins the customer's Wi-Fi as an extra vantage point, logged alongside the cable. Most useful near the spot where the customer's calls drop. Power saving is turned off so it doesn't skew latency.</p>
+  {% if not wifi.saved %}<p class="wifistate">No Wi-Fi set up. Only the wired connection is being logged.</p>
+  {% elif wifi.connected %}<p class="wifistate ok">Connected to <b>{{ wifi.ssid }}</b> · {{ wifi.ip }}</p>
+  {% else %}<p class="wifistate bad">Saved <b>{{ wifi.ssid }}</b> but <b>not connected</b>{% if wifi.state %} ({{ wifi.state }}){% endif %}. Wi-Fi logging is paused until it reconnects. Join again below, or Forget Wi-Fi.</p>{% endif %}
   <input type="hidden" name="action" value="wifi">
-  <label>Network name (SSID)</label><input name="ssid" required>
+  <label>Network name (SSID)</label><input name="ssid" required value="{{ wifi.ssid if wifi.saved else '' }}">
   <label>Password</label><input name="password" type="password" autocomplete="off">
+  <label style="font-weight:400"><input type="checkbox" name="hidden" value="1" style="width:auto"> Hidden network (doesn't show in the Wi-Fi list)</label>
+  <p class="muted" style="font-size:13px;margin:4px 0 0">Joining can take up to a minute. The page tells you if it didn't work, and why.</p>
   <p><button>Join Wi-Fi</button></p>
 </form>
 </div>

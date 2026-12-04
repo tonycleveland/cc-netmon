@@ -11,13 +11,20 @@ over Tailscale. No router changes needed.
 | Every | What |
 |---|---|
 | 1 s | Ping gateway, 1.1.1.1, 8.8.8.8 on the cable (eth0), and on Wi-Fi (wlan0) once Wi-Fi is set up |
-| 10 s | Link up/down, IP, gateway IP and MAC, DNS servers, Wi-Fi access point and signal |
+| 10 s | Link up/down, cable link speed (should be 1 Gb/s), IP, gateway IP and MAC, DNS servers, Wi-Fi access point and signal |
 | 10 s | Router ARP check: who answers for the router's address (catches two devices claiming it, and tells "router frozen" from "router off") |
 | 30 s | The monitor's own address lease (DHCP): renewals, overdue renewals, lost address. Reads it from the Pi; no network traffic |
 | 60 s | DNS lookup time (microsoft.com, google.com) |
 | 10 min | LAN device scan: new devices, two devices on one IP |
 | 15 min | DHCP server check: asks for an address (never takes one) and records every server that answers. Catches two DHCP servers, none answering, or the server changing |
 | 2 h | Speed test (LibreSpeed). Set `speedtest_interval_min = 0` to turn off |
+
+Speed and backhaul tests fill the connection for a few seconds, so they wait if
+the network looks busy (lost pings, or latency well above normal, in the last
+minute): someone may be on a call. They try again after 10 min, then 20, 40 and
+so on, but never go more than 12 hours without a test
+(`busy_max_interval_h`; 0 = always test on schedule). The backhaul test only
+looks at the path to the main router, since it never uses the internet line.
 
 Outages are classified the same way as Track B of the eero call-drop runbook:
 "internet down, gateway up" (ISP/modem) versus "gateway down" (router) versus
@@ -148,7 +155,9 @@ outage the Pi can't send anything.
 | **Internet outage** | The router answered but the internet didn't. Likely the internet line, modem or ISP. |
 | **Lost the main router** (router unit, wired) | The router itself rebooted, froze or lost power. |
 | **Lost the main router** (satellite unit, wired) | The mesh link between that satellite and the main router dropped. If the router unit sent the same alert at the same time, the router went down instead. |
-| **Lost the main router** (Wi-Fi) | Wi-Fi coverage or access-point problem, if the wired connection stayed fine. |
+| **Lost the main router** (Wi-Fi) | Wi-Fi was connected but the router stopped answering over it. Wi-Fi coverage or access-point problem, if the wired connection stayed fine. |
+| **Wi-Fi dropped** / **Wi-Fi back** | The unit's Wi-Fi connection itself went away (and came back), with how long. Coverage or access point, not the internet. |
+| **Wi-Fi not connected** | Saved Wi-Fi has been disconnected for 5 minutes. If the password changed or the Pi is out of range, join again on the setup page. |
 | … "still answered basic network checks (ARP)" | Added to any "Lost the main router" alert when the router kept answering ARP: it was on and connected but frozen or overloaded. |
 | **The network's router changed** / **Router hardware changed** | A router was added, swapped or reset, or two devices are acting as the router. |
 | **Two devices share one IP address** | Can cause random drops for those devices. Often a fixed-IP device or a second router. |
@@ -157,6 +166,7 @@ outage the Pi can't send anything.
 | **Address server changed** | A different device is now handing out addresses: a router was swapped or reset, or a second one took over. |
 | **Monitor lost its network address** | The Pi's DHCP lease went away while still connected. Other devices are likely affected too. |
 | **Two devices claim to be the router** | More than one device answered ARP for the router's address. |
+| **Cable connected at only 10 (or 100) Mb/s** | The monitor's own cable or the port it's in is faulty or old. Speed and backhaul results are capped by it, not by the internet. Swap the cable or port; the dashboard's Network panel shows the speed. |
 
 Outages shorter than `min_outage_seconds` (10 s by default) are logged but
 don't send an alert.
@@ -240,7 +250,17 @@ At the shop (or on site), open `http://cc-netmon-1/setup` (and
    **satellite**, wired to the Ethernet port of the satellite you suspect.
 3. Optional: **Join Wi-Fi** with the customer's network for an extra
    vantage point. It joins whichever access point is strongest, and the
-   dashboard shows which one.
+   dashboard shows which one. Joining takes up to a minute. If it doesn't
+   work, the page says why in red (network not visible from here, with a
+   "did you mean" and the list it can see; wrong password; joined but no
+   address from the router; too weak) and nothing is saved, so the unit
+   carries on wired-only. Tick **Hidden network** for a network that isn't
+   broadcast. The Wi-Fi box always shows whether Wi-Fi is connected.
+
+   If a saved Wi-Fi later drops (password changed, out of range), the unit
+   pauses Wi-Fi logging instead of reporting the router as down. The
+   dashboard shows "Not connected", you get a **Wi-Fi not connected** alert
+   after 5 minutes, and a **Wi-Fi back** alert when it reconnects.
 
 ### Moving a unit between jobs (one unit or two)
 
@@ -307,6 +327,9 @@ contents of any traffic. Data is erased when the device is collected."
 ## Files
 
 `install.sh` provisioning · `ccmon-iperf` service is the backhaul-test target · `ccmon/` Python services + dashboard ·
-`bin/` helper commands · `systemd/` services · `etc/` config, firewall, sysctl.
+`bin/` helper commands · `systemd/` services · `etc/` config, firewall, sysctl ·
+`tools/` PC-side helpers: `simulate.py` (fake two-unit job, regression check),
+`replay_export.py` (replay real "raw data" exports from a job; keep them in
+`.sim/exports/`, which git ignores) and `package.sh` (builds the bundle).
 Settings live in `/etc/ccmon/ccmon.conf` on the Pi. Data lives in
 `/var/lib/ccmon/ccmon.db` (about 40 MB/day with Wi-Fi on).

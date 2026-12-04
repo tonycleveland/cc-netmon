@@ -10,8 +10,8 @@ import time
 
 import dhcp
 from common import (Alerter, active_interfaces, connect, csv_list, fetch_peer, fmt_dur,
-                    fmt_ts, iface_gateway, iface_ipv4, iface_label, load_conf, meta_get,
-                    meta_set, probe_setting, run)
+                    fmt_span, fmt_ts, iface_gateway, iface_ipv4, iface_label, iface_link_speed,
+                    link_is_slow, load_conf, meta_get, meta_set, network_busy, probe_setting, run)
 
 conf = load_conf()
 P = conf["probe"]
@@ -82,21 +82,94 @@ def read_state(iface):
 prev = {}
 
 
+WIFI_DOWN_ALERT_S = 300   # alert once if Wi-Fi stays disconnected this long
+MIN_ALERT_S = float(conf["alerts"]["min_outage_seconds"])
+wifi_alerted = set()
+
+
+def connected(iface, st):
+    """Wired: link up. Wi-Fi: associated AND has an address (joined but no DHCP = not usable)."""
+    return st["link"] == "up" and (bool(st["ip"]) or not iface.startswith("wl"))
+
+
+def wifi_detail(iface):
+    _, ssid, _ = run(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show",
+                      conf["general"]["wifi_connection"]])
+    _, state, _ = run(["nmcli", "-g", "GENERAL.STATE", "device", "show", iface])
+    return ssid.strip(), state.strip()
+
+
+def link_down_event(iface, why):
+    if iface.startswith("wl"):
+        ssid, state = wifi_detail(iface)
+        why = f"Wi-Fi not connected to '{ssid}' ({state or why})"
+    event("link_down", iface, why, ts_end=0)
+
+
+last_speed = {}   # iface -> (speed, duplex) last seen while the link was up
+
+
+def check_link_speed(iface):
+    """Record the wired link's negotiated speed; log changes, alert once when it's slow.
+    A 10 or 100 Mb/s link (bad cable or port) caps every speed and backhaul result."""
+    speed, duplex = iface_link_speed(iface)
+    if not speed:
+        return  # link down: keep the last speed so a reconnect at a new speed is noticed
+    old = last_speed.get(iface)
+    last_speed[iface] = (speed, duplex)
+    if old == (speed, duplex):
+        return
+    meta_set(con, f"link_speed:{iface}", f"{speed}/{duplex}")
+    text = f"{speed} Mb/s {duplex} duplex"
+    if old:
+        event("link_speed_change", iface, f"{old[0]} Mb/s {old[1]} duplex -> {text}")
+    if link_is_slow(speed, duplex) and (not old or not link_is_slow(*old)):
+        alerter.send(f"Cable connected at only {speed} Mb/s",
+                     f"The monitor's network cable connected at {text}. Speed and backhaul "
+                     "results will be limited by the cable, not the internet service. Try a "
+                     "different cable or port.", priority="high")
+
+
 def check_state():
+    now = time.time()
     for iface in active_interfaces(conf):
         st = read_state(iface)
+        if not iface.startswith("wl"):
+            check_link_speed(iface)
         old = prev.get(iface)
         prev[iface] = st
+        wl = iface.startswith("wl")
         if old is None:
+            if wl and not connected(iface, st):  # saved Wi-Fi that isn't connected at start
+                link_down_event(iface, "not connected when monitoring started")
             continue
-        if old["link"] == "up" and st["link"] != "up":
-            event("link_down", iface, f"link went {st['link']}", ts_end=0)
-        if old["link"] != "up" and st["link"] == "up":
-            row = con.execute("SELECT id FROM events WHERE kind='link_down' AND iface=? "
-                              "AND ts_end=0 ORDER BY id DESC LIMIT 1", (iface,)).fetchone()
-            if row:
-                con.execute("UPDATE events SET ts_end=? WHERE id=?", (time.time(), row[0]))
-                con.commit()
+        was, now_up = connected(iface, old), connected(iface, st)
+        if was and not now_up:
+            link_down_event(iface, f"link went {st['link']}" if st["link"] != "up" else "no address")
+        row = con.execute("SELECT id, ts_start FROM events WHERE kind='link_down' AND iface=? "
+                          "AND ts_end=0 ORDER BY id DESC LIMIT 1", (iface,)).fetchone()
+        if row and now_up:
+            con.execute("UPDATE events SET ts_end=? WHERE id=?", (now, row[0]))
+            con.commit()
+            dur = now - row[1]
+            if wl and (dur >= MIN_ALERT_S or row[0] in wifi_alerted):
+                ssid, _ = wifi_detail(iface)
+                alerter.send(f"Wi-Fi back after {fmt_dur(dur)}" if row[0] in wifi_alerted
+                             else f"Wi-Fi dropped, {fmt_dur(dur)}",
+                             f"The monitor's Wi-Fi connection to '{ssid}' was down for "
+                             f"{fmt_dur(dur)}.\n{fmt_span(row[1], now)}.\nIf the wired connection "
+                             "stayed fine, this points to Wi-Fi coverage or the access point, "
+                             "not the internet service.")
+            wifi_alerted.discard(row[0])
+        elif row and wl and not now_up and row[0] not in wifi_alerted \
+                and now - row[1] >= WIFI_DOWN_ALERT_S:
+            wifi_alerted.add(row[0])
+            ssid, state = wifi_detail(iface)
+            alerter.send("Wi-Fi not connected",
+                         f"The monitor has been off the Wi-Fi network '{ssid}' for "
+                         f"{fmt_dur(now - row[1])} ({state or 'disconnected'}). If the Wi-Fi "
+                         "password changed or the Pi is out of range, join again on the setup "
+                         "page. The wired connection is still being logged.")
         for key, kind in (("ip", "ip_change"), ("gw", "gateway_change"),
                           ("gw_mac", "gateway_mac_change"), ("dns", "dns_change")):
             if old[key] and st[key] and old[key] != st[key]:
@@ -389,6 +462,9 @@ def check_backhaul():
         return  # one gateway peer is enough
 
 
+BUSY_RETRY_S = 600  # first wait when the network looks busy; doubles each time
+
+
 def main():
     jobs = [  # (function, interval seconds); 0 = off for this role
         (check_state, float(P["state_interval_s"])),
@@ -413,14 +489,36 @@ def main():
 
     next_run = {f: time.time() + first_delay(f, every) for f, every in jobs}
     print("enabled: " + ", ".join(f"{f.__name__}={int(e)}s" for f, e in jobs if e > 0), flush=True)
+    # Heavy tests wait while the network looks busy (someone may be on a call), backing
+    # off 10, 20, 40... min, but never go longer than busy_max_interval_h without a test.
+    max_gap = float(P["busy_max_interval_h"]) * 3600
+    last_done = {f: time.time() for f in heavy}
+    backoff = {}
     while True:
         for f, every in jobs:
             if every <= 0 or time.time() < next_run[f]:
                 continue
+            if f in heavy and max_gap > 0:
+                # the backhaul test stays on the LAN: only the path to the router matters
+                why = network_busy(con, targets=["gateway"] if f is check_backhaul else None)
+                deadline = last_done[f] + max(max_gap, every)
+                if why and time.time() < deadline:
+                    wait = backoff.get(f, BUSY_RETRY_S)
+                    backoff[f] = wait * 2
+                    next_run[f] = min(time.time() + wait, deadline)
+                    print(f"{f.__name__}: postponed, network looks busy ({why}); next try "
+                          f"in {fmt_dur(next_run[f] - time.time())}", flush=True)
+                    continue
+                if why:
+                    print(f"{f.__name__}: network still busy ({why}), running anyway: "
+                          f"{fmt_dur(time.time() - last_done[f])} since the last test", flush=True)
+                backoff.pop(f, None)
             try:
                 f()
             except Exception as e:  # never let one probe kill the service
                 print(f"{f.__name__}: {e}", flush=True)
+            if f in heavy:
+                last_done[f] = time.time()
             spread = random.uniform(0.9, 1.1) if f in heavy else 1.0
             next_run[f] = time.time() + every * spread
         time.sleep(1)

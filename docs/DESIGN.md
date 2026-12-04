@@ -34,6 +34,7 @@ Requirements as agreed with the owner (2026-11-29):
   2 h, gateway only. Satellite skips internet speed tests (it would measure
   backhaul + WAN together and duplicate the gateway) and runs an iperf3
   backhaul test to the gateway unit instead, which isolates the mesh link.
+  Both wait while the network looks busy (backoff up to 12 h; see decision log).
 - **LibreSpeed CLI over Ookla.** Ookla's CLI terms target personal,
   non-commercial use; this is a paid service. `speedtest-cli` (apt) is the
   fallback.
@@ -72,6 +73,12 @@ Requirements as agreed with the owner (2026-11-29):
   frozen" (ARP answers, ping doesn't) from "router off/link cut" (neither).
   DHCP "no answer" only alerts after a server has answered once in the test,
   since some routers may ignore DISCOVERs from a MAC that already has a lease.
+- **A saved Wi-Fi profile means "log Wi-Fi"; connected means "count outages".**
+  `ccmon-wifi` deletes the profile on any failed join, so a bad password never
+  turns into fake router outages. If a saved Wi-Fi later drops (no association
+  or no address), the pinger stops recording Wi-Fi pings and raises no
+  gateway/internet events; the probe owns it as `link_down` with its own
+  alerts. Wired keeps the old behaviour (a dead cable still alerts as router lost).
 - **Clock.** Pi 5 has no RTC battery by default; a boot without internet gives
   wrong timestamps until NTP syncs. Recommended: Pi RTC battery (~$5).
 - **Consent.** Written customer authorization before leaving the device;
@@ -122,6 +129,12 @@ while Tailscale is down.
   `nmcli`/`arping` parsing against expected output. Bench test needed: that
   eero answers the DISCOVER, that NetworkManager's `expiry` option moves on
   renewal, and `arping` output on Trixie.
+- Wi-Fi join and disconnect handling (2026-11-30) is tested offline only: the
+  scan helper against sample `nmcli` output, and the pinger's link gating with a
+  faked link state. The `nmcli` error strings matched in `ccmon-wifi` need
+  checking on the bench (wrong password, out of range, DHCP failure).
+- `ccmon-wifi` passes the Wi-Fi password to `nmcli` as an argument, so it is
+  briefly visible in the process list (pre-existing; against the stdin rule).
 - Combined view needs the peer online at report time.
 - Device list double-counts phones using random MAC addresses.
 - `configparser` rewrites drop comments in `/etc/ccmon/ccmon.conf` after
@@ -153,3 +166,19 @@ while Tailscale is down.
 - 2026-11-30: Alerts rewritten to explain themselves (JSON publish, click to
   dashboard). Added DHCP server check, own-lease watch and gateway ARP check;
   passive ARP/DHCP listening rejected on privacy grounds.
+- 2026-12-04: Home bench test (92.5 h, two units) analysed in
+  `docs/findings-2026-12-04-home-test.md`. Added `tools/replay_export.py` so real
+  exports become a regression test: `CCMON_NOW` freezes the clock at the end of
+  the data so the report covers the real window, and `/api/report` gives the
+  check numbers instead of HTML to scrape. Checks for fixes not built yet are
+  reported as pending rather than failing.
+- 2026-12-04: Cable link speed recorded and shown (a 10 Mb/s cable capped every
+  speed result in the home test). Heavy tests now wait while the network looks
+  busy, judged only from the unit's own pings (no traffic inspection): 2+ lost
+  pings to a target in the last minute, or median latency at least 2x and +15 ms
+  over the 15 minutes before. Backoff 10, 20, 40... min, never more than
+  `busy_max_interval_h` (12 h) between tests, so a bad day still gets speed data.
+  The backhaul test checks only the router target: replaying the home test, the
+  ISP's loss would otherwise have postponed it for no reason. On that data the
+  check fired on about 6% of moments, almost all on the bad-line day. Chosen over
+  a fixed longer interval so quiet networks keep full sampling.

@@ -10,9 +10,10 @@ import zipfile
 
 from flask import Flask, Response, jsonify, redirect, render_template, request
 
+from common import now as clock
 from common import (EVENT_LABELS, ROLES, active_interfaces, app_version, arp_state, connect,
-                    csv_list, fetch_peer, fmt_dur, fmt_ts, iface_gateway, iface_ipv4, jitter,
-                    load_conf, meta_get, role, run, unit_name)
+                    csv_list, dumps, fetch_peer, fmt_dur, fmt_ts, iface_gateway, iface_ipv4,
+                    iface_link_speed, iface_ready, jitter, load_conf, meta_get, role, run, unit_name)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, template_folder=os.path.join(BASE, "templates"),
@@ -35,8 +36,22 @@ def window(con):
     start = float(meta_get(con, "test_start", 0) or 0)
     if not start:
         row = con.execute("SELECT MIN(ts) FROM pings").fetchone()
-        start = row[0] or time.time()
-    return start, time.time()
+        start = row[0] or clock()
+    return start, clock()
+
+
+def link_speed(con, iface):
+    """Wired link speed and duplex: live from the kernel, else the last the probe recorded."""
+    if iface.startswith("wl"):
+        return None, None
+    speed, duplex = iface_link_speed(iface)
+    if speed:
+        return speed, duplex
+    saved = meta_get(con, f"link_speed:{iface}", "")
+    if "/" in saved:
+        s, d = saved.split("/", 1)
+        return int(s), d
+    return None, None
 
 
 def ev_end(e, now):
@@ -46,7 +61,7 @@ def ev_end(e, now):
 # ------------------------------------------------------------------ API
 @app.route("/api/status")
 def api_status():
-    con, now = db(), time.time()
+    con, now = db(), clock()
     out = {}
     for (iface,) in con.execute("SELECT DISTINCT iface FROM pings WHERE ts>?", (now - 120,)):
         row = {}
@@ -59,14 +74,25 @@ def api_status():
         out[iface] = row
     open_ev = [dict(e) for e in con.execute(
         "SELECT * FROM events WHERE (ts_end IS NULL OR ts_end=0) AND kind IN (?,?,?)", OUTAGE_KINDS)]
-    return jsonify(status=out, open_events=open_ev, now=now)
+    return jsonify(status=out, open_events=open_ev, now=now, wifi=wifi_status(load_conf()))
+
+
+def wifi_status(conf, iface="wlan0"):
+    """Saved Wi-Fi profile and whether it's actually connected (associated + address)."""
+    _, ssid, _ = run(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show",
+                      conf["general"]["wifi_connection"]])
+    if not ssid.strip():
+        return {"saved": False, "iface": iface}
+    _, state, _ = run(["nmcli", "-g", "GENERAL.STATE", "device", "show", iface])
+    return {"saved": True, "iface": iface, "ssid": ssid.strip(), "connected": iface_ready(iface),
+            "state": state.strip(), "ip": iface_ipv4(iface)[0]}
 
 
 @app.route("/api/network")
 def api_network():
     """Router, DHCP, DNS, lease and Wi-Fi details for the dashboard's Network panel.
     Live values come from `ip`/`nmcli`; the rest from what the probes recorded."""
-    con, conf, now = db(), load_conf(), time.time()
+    con, conf, now = db(), load_conf(), clock()
     start = window(con)[0]
     ifaces = list(dict.fromkeys(active_interfaces(conf) + [r[0] for r in con.execute(
         "SELECT DISTINCT iface FROM pings WHERE ts>?", (now - 300,))]))
@@ -92,8 +118,10 @@ def api_network():
                             "ORDER BY ts DESC LIMIT 1", (iface,)).fetchone()
         wifi = con.execute("SELECT ts, ssid, bssid, signal_dbm, freq_mhz, tx_mbps FROM wifi "
                            "ORDER BY ts DESC LIMIT 1").fetchone() if iface.startswith("wl") else None
+        speed, duplex = link_speed(con, iface)
         out.append({
             "iface": iface, "ip": ip, "prefix": prefix, "dns": dns,
+            "link_speed": speed, "duplex": duplex,
             "router": gw, "router_macs": [{"mac": m, "vendor": vendor(m)} for m in macs],
             "router_arp": dict(arp) if arp else None,
             "lease": dict(lease) if lease else None,
@@ -118,7 +146,7 @@ def api_network():
 @app.route("/api/series")
 def api_series():
     hours = float(request.args.get("hours", 6))
-    con, now = db(), time.time()
+    con, now = db(), clock()
     start = now - hours * 3600 if hours > 0 else window(con)[0]
     bucket = max(1.0, (now - start) / 500)
     rows = con.execute(
@@ -151,14 +179,16 @@ def api_series():
 def api_info():
     con, conf = db(), load_conf()
     start, now = window(con)
+    speed, duplex = link_speed(con, "eth0")
     return jsonify(unit=unit_name(), role=role(conf), eth0_ip=iface_ipv4("eth0")[0],
+                   eth0_speed=speed, eth0_duplex=duplex,
                    job_id=conf["general"]["job_id"], site=conf["general"]["site"],
                    test_start=start, now=now, version=app_version())
 
 
 @app.route("/api/outages")
 def api_outages():
-    con, now = db(), time.time()
+    con, now = db(), clock()
     since = float(request.args.get("since", 0))
     rows = [dict(e) for e in con.execute(
         "SELECT * FROM events WHERE ts_start>=? AND kind IN (?,?,?) ORDER BY ts_start",
@@ -188,27 +218,40 @@ def dashboard():
 
 @app.route("/setup", methods=["GET", "POST"])
 def setup():
-    msg = ""
+    msg, failed = "", False
     if request.method == "POST":
         f = request.form
-        if f.get("action") == "reset":
+        if f.get("action") == "wifi":
+            cmd = ["sudo", "/usr/local/bin/ccmon-wifi", "--stdin"]
+            if f.get("hidden"):
+                cmd.append("--hidden")
+            try:  # "--" so an SSID that starts with a dash isn't read as an option
+                r = subprocess.run(cmd + ["--", f.get("ssid", "")], input=f.get("password", ""),
+                                   capture_output=True, text=True, timeout=120)
+                msg, failed = (r.stdout + r.stderr).strip(), r.returncode != 0
+            except subprocess.TimeoutExpired:
+                subprocess.run(["sudo", "/usr/local/bin/ccmon-wifi", "--remove"],
+                               capture_output=True, timeout=30)
+                msg, failed = "Not connected: joining took more than 2 minutes, so it was stopped "\
+                              "and nothing was saved.", True
+            except OSError as e:
+                msg, failed = f"Not connected: couldn't run the Wi-Fi tool ({e}).", True
+            msg = msg or "Not connected: no response from the Wi-Fi tool."
+        elif f.get("action") == "reset":
             r = subprocess.run(["sudo", "/usr/local/bin/ccmon-reset", "--yes",
                                 "--customer", f.get("customer", ""), "--job", f.get("job", ""),
                                 "--site", f.get("site", ""), "--role", f.get("role", "gateway"),
                                 "--peers", f.get("peers", "")],
                                capture_output=True, text=True, timeout=60)
             msg = (r.stdout + r.stderr).strip() or "Reset done."
-        elif f.get("action") == "wifi":
-            r = subprocess.run(["sudo", "/usr/local/bin/ccmon-wifi", "--stdin", f.get("ssid", "")],
-                               input=f.get("password", ""), capture_output=True, text=True,
-                               timeout=90)
-            msg = (r.stdout + r.stderr).strip()
+            failed = r.returncode != 0
         elif f.get("action") == "nowifi":
             r = subprocess.run(["sudo", "/usr/local/bin/ccmon-wifi", "--remove"],
                                capture_output=True, text=True, timeout=30)
             msg = (r.stdout + r.stderr).strip()
     conf = load_conf()
-    return render_template("setup.html", g=conf["general"], msg=msg)
+    return render_template("setup.html", g=conf["general"], msg=msg, failed=failed,
+                           wifi=wifi_status(conf))
 
 
 def build_report(con):
@@ -508,7 +551,7 @@ def combine(conf, my_role, events, start):
         counts[v] = counts.get(v, 0) + 1
     return {"peer": peer, "peer_role": info.get("role"), "peer_site": info.get("site", ""),
             "peer_start": info.get("test_start"), "incidents": incidents, "counts": counts,
-            "skew": abs((info.get("now") or time.time()) - time.time())}
+            "skew": abs((info.get("now") or clock()) - clock())}
 
 
 app.jinja_env.globals["verdicts"] = VERDICTS
@@ -519,6 +562,12 @@ def report():
     con = db()
     conf = load_conf()
     return render_template("report.html", g=conf["general"], r=build_report(con))
+
+
+@app.route("/api/report")
+def api_report():
+    """The report's numbers as JSON (used by tools/replay_export.py --check)."""
+    return Response(dumps(build_report(db())), mimetype="application/json")
 
 
 @app.route("/export.zip")

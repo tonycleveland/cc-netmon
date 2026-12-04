@@ -96,8 +96,15 @@ async function network(){
       const next=now>l.expiry?'<span class="down">expired</span>':now>t1?'renewal due now':'next renewal in '+dur(t1-now);
       lease=`from ${mono(l.server)} · ${dur(l.lease_s)}<span class="sub">renewed ${ago(l.ts)} · ${next}</span>`;
     }
+    let link='';
+    if(i.link_speed){
+      const slow=i.link_speed<1000||i.duplex==='half';
+      link=`${i.link_speed>=1000?(i.link_speed/1000)+' Gb/s':i.link_speed+' Mb/s'} · ${esc(i.duplex)} duplex`
+        +(slow?` <span class="pill bad">slow cable or port</span><span class="sub">Speed results are limited by this cable, not the internet service. Check the cable and port.</span>`:'');
+    }else if(w&&w.tx_mbps) link=`${Math.round(w.tx_mbps)} Mb/s<span class="sub">Wi-Fi rate to the access point, measured ${ago(w.ts)}</span>`;
     cards.push(`<div class="tile"><h3>${wl?'Wi-Fi':'Wired'} (${esc(i.iface)})</h3>
       ${kv('This unit',i.ip?mono(i.ip+'/'+i.prefix):'<span class="down">no address</span>')}
+      ${kv('Link speed',link)}
       ${kv('Router',i.router?mono(i.router):'<span class="down">none</span>')}
       ${kv('Router hardware',i.router_macs.length?hw(i.router_macs)+(i.router_macs.length>1?' <span class="pill bad">'+i.router_macs.length+' devices answering</span>':''):'')}
       ${kv('Router check (ARP)',arp)}
@@ -127,7 +134,11 @@ async function status(){
   const s=await (await fetch('/api/status')).json();
   const t=document.getElementById('tiles');
   t.querySelectorAll('.live').forEach(e=>e.remove());
+  const w=s.wifi;
+  if(w&&w.saved&&!w.connected)
+    t.insertAdjacentHTML('beforeend',`<div class="tile live"><div class="k">Wi-Fi (${esc(w.iface)})</div><div class="down">Not connected</div><div class="muted">to ${esc(w.ssid)}${w.state?' · '+esc(w.state):''}. Wi-Fi logging is paused. Check <a href="/setup">Setup</a>.</div></div>`);
   for(const [iface,targets] of Object.entries(s.status)){
+    if(w&&iface===w.iface&&w.saved&&!w.connected) continue;
     const rows=Object.entries(targets).map(([k,v])=>`<div>${k}: <span class="${v.up?'up':'down'}">${v.up?'UP':'DOWN'}</span> <span class="muted">${v.rtt!=null?v.rtt.toFixed(1)+' ms':''}</span></div>`).join('');
     t.insertAdjacentHTML('beforeend',`<div class="tile live"><div class="k">${iface==='eth0'?'Wired (eth0)':'Wi-Fi ('+iface+')'}</div>${rows}</div>`);
   }

@@ -1,6 +1,33 @@
 # Changelog
 
 ## Unreleased
+- Speed and backhaul tests wait while the network looks busy, so the monitor
+  doesn't load the network during someone's call. "Busy" = 2 or more lost pings to
+  one target, or latency at least double normal (and 15 ms higher), in the last
+  minute, from the pings the unit already takes. A postponed test retries after
+  10, 20, 40... minutes, and runs anyway once 12 hours have passed since the last
+  one (new setting `busy_max_interval_h`, default 12; 0 turns the check off). The
+  backhaul test only checks the path to the main router. Postponements are logged
+  to the probe's journal (`journalctl -u ccmon-probe`). Tested offline against the
+  2026-12-04 home-test data and with a fake clock; needs a check on a Pi.
+- Cable link speed: every 10 s the probe records the wired link's speed and duplex.
+  The dashboard's Network panel shows it ("1 Gb/s · full duplex"), with a "slow
+  cable or port" warning under 1000 Mb/s or at half duplex; the Wi-Fi card shows
+  the Wi-Fi rate to the access point. A change logs a `link_speed_change` event,
+  and a slow link sends one **Cable connected at only N Mb/s** alert. Also in
+  `/api/info` and `ccmon-status`. Found in the 2026-12-04 home test, where a bad
+  cable held a unit at 10 Mb/s and capped every speed result unnoticed. The
+  simulator now seeds the gateway unit at 10 Mb/s. Reading the link speed from
+  `/sys/class/net` and the alert still need checking on a Pi (the simulator fakes it).
+- New `tools/replay_export.py`: replays real exports (the dashboard's raw-data zip)
+  on a PC, one or both units, with the combined view. `--check` renders every page
+  and, for the 2026-12-04 home bench test, checks the diagnosis against what the
+  raw data showed; checks for fixes not built yet show as PENDING. Keep exports in
+  `.sim/` (git-ignored, they hold real MAC addresses).
+- New `/api/report`: the report's numbers as JSON (read-only, same access as the
+  dashboard).
+- `simulate.py` no longer wipes all of `.sim/`, only its own two folders, so
+  exports kept in `.sim/exports/` survive a simulator run.
 - README: "Finding the alert topic later" explains how to read the ntfy topic from
   `/etc/ccmon/ccmon.conf` after install, subscribe on a phone, and change it.
 - README: what the installer sets (unit name, topic, Tailscale) versus what the
@@ -50,6 +77,24 @@
   signal; the DHCP servers from the last check and all seen this test; devices
   seen; Tailscale address. All values are HTML-escaped. Simulator seeds a device list
   and `--check` covers `/api/network`.
+- Wi-Fi join error handling (`ccmon-wifi`, new `ccmon/wifiscan.py`):
+  - Scans first. If the SSID isn't visible it says so, suggests a close match (wrong
+    capitals, typo) and lists the networks it can see. Checks password length (8-63),
+    open vs secured, WPA3-only (uses SAE), and refuses 802.1X enterprise networks.
+  - Explains failures in plain words: wrong password, joined but no DHCP address,
+    network vanished, timeout.
+  - A failed join now deletes the profile. Before, the leftover profile made the
+    monitor log Wi-Fi as if connected and report the router as down.
+  - New `--hidden` option and `--` before the SSID.
+- Setup page shows Wi-Fi status (none / connected / saved but not connected), a
+  "Hidden network" option, and join errors in red. Timeouts and tool errors no
+  longer crash the page.
+- Pinger: while Wi-Fi isn't connected (no association or no address) it records no
+  Wi-Fi pings and raises no router/internet outages; on reconnect it starts a fresh
+  grace period. Dashboard shows "Wi-Fi not connected" instead of DOWN.
+- Probe: Wi-Fi counts as down when associated without an address; logs "not connected"
+  at start; alerts "Wi-Fi not connected" after 5 min and "Wi-Fi dropped / back" on
+  reconnect. Open link-down events left over from a restart are now closed.
 
 ## 0.2.0 (2026-11-29)
 - Roles: `gateway` and `satellite`, set at install (`--role`) or on the setup page.
