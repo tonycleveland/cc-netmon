@@ -15,7 +15,9 @@ Expected result of the seeded scenario (the regression test for diagnosis logic)
     1x internet line   - both units lose the internet, router stays up
     2x backhaul        - only the satellite loses the router
     1x main router     - both units lose the router (a reboot: ARP silent too)
-plus, on the gateway unit, one DHCP check that found two address servers.
+plus, on the gateway unit, one DHCP check that found two address servers, a 10 Mb/s
+cable (speed and backhaul marked "limited by monitor's link"), a short internet drop
+inside its own speed test (listed, not counted) and 40 min of stuck Wi-Fi (left out).
 """
 import argparse
 import importlib
@@ -67,8 +69,9 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
     for k in range(12):
         ts = start + k * 7200 + 900
         if role == "gateway":
-            con.execute("INSERT INTO speedtests VALUES(?,?,?,?,?,?,?,?)",
-                        (ts, "eth0", random.uniform(280, 330), random.uniform(20, 24), 12, 2, "Sim", None))
+            con.execute("INSERT INTO speedtests VALUES(?,?,?,?,?,?,?,?,?)",
+                        (ts, "eth0", random.uniform(280, 330), random.uniform(20, 24), 12, 2, "Sim",
+                         None, ts - 40))
             con.execute("INSERT INTO dns VALUES(?,?,?,?,?)", (ts, "eth0", "google.com", "192.168.4.1",
                                                               random.choice([8, 12, 15])))
         if wifi:
@@ -108,9 +111,10 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
                      for t in range(int(start), int(now), 60)])
     if backhaul:
         for k in range(20):
-            con.execute("INSERT INTO backhaul VALUES(?,?,?,?,?,?,?)",
+            con.execute("INSERT INTO backhaul VALUES(?,?,?,?,?,?,?,?)",
                         (start + k * 3600, "cc-netmon-1", "192.168.4.20",
-                         random.uniform(30, 420), random.uniform(30, 450), 3, None))
+                         random.uniform(30, 420), random.uniform(30, 450), 3, None,
+                         start + k * 3600 - 20))
     con.commit()
     return d
 
@@ -123,8 +127,14 @@ def main():
     for name in ("gateway", "satellite"):  # only our own folders: .sim/ also holds real exports
         shutil.rmtree(os.path.join(SIM, name), ignore_errors=True)
     T1, T2, T3 = 10000, 40000, 70000
+    TS = 5 * 7200 + 900 - 20  # inside the gateway unit's 6th speed test (ends at +900)
+    TW = 50000                # the gateway unit's own Wi-Fi gets stuck for 40 min
     gw = seed("gateway", "gateway", 8102, 8101,
-              [(T1, T1 + 95, "internet_down", "eth0"), (T3, T3 + 180, "gateway_down", "eth0")],
+              [(T1, T1 + 95, "internet_down", "eth0"), (T3, T3 + 180, "gateway_down", "eth0"),
+               (TS, TS + 12, "internet_down", "eth0"),         # during its own speed test
+               (TW + 3, TW + 1200, "gateway_down", "wlan0"),   # caused by the stuck Wi-Fi
+               (TW, TW + 2400, "wifi_stuck", "wlan0"), (TW + 125, TW + 125, "wifi_reset", "wlan0"),
+               (TW + 1260, TW + 1260, "wifi_reset", "wlan0")],
               wifi=True)
     sat = seed("satellite", "satellite", 8101, 8102,
                [(T1 + 1, T1 + 97, "internet_down", "eth0"), (T2, T2 + 42, "gateway_down", "eth0"),
@@ -159,10 +169,28 @@ def main():
             ok &= found
         rep = urllib.request.urlopen("http://127.0.0.1:8101/report").read().decode()
         for want in ("handing out network addresses (DHCP): 192.168.1.1 and 192.168.4.1",
-                     "didn&#39;t answer basic network checks (ARP) either", "2 servers"):
+                     "didn&#39;t answer basic network checks (ARP) either", "2 servers",
+                     "cable connected at only 10 Mbps", "limited by monitor's link",
+                     "Not counted: during our monitor&#39;s own speed test",
+                     "own Wi-Fi stopped passing traffic 1 time(s), 40m 0s in total",
+                     "We reset it 2 time(s)"):
             found = want in rep
             print(f"gateway report has '{want}': {found}")
             ok &= found
+        g = json.loads(urllib.request.urlopen("http://127.0.0.1:8101/api/report").read())
+        checks = [
+            ("gateway unit: outage inside its speed test not counted",
+             g["per_iface"]["eth0"]["count"] == 2),
+            ("gateway unit: Wi-Fi outage while stuck not counted", g["per_iface"]["wlan0"]["count"] == 0),
+            ("gateway unit: pings inside test windows left out",
+             all(t["skipped"] > 0 for t in g["per_iface"]["eth0"]["targets"])),
+        ]
+        s = json.loads(urllib.request.urlopen("http://127.0.0.1:8102/api/report").read())
+        checks.append(("satellite: backhaul marked limited (router unit's cable is 10 Mb/s)",
+                       bool(s["backhaul"] and s["backhaul"]["limited"])))
+        for desc, passed in checks:
+            print(f"{desc}: {passed}")
+            ok &= passed
         if args.shots:
             from playwright.sync_api import sync_playwright
             os.makedirs(args.shots, exist_ok=True)

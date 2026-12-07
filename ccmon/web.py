@@ -11,9 +11,11 @@ import zipfile
 from flask import Flask, Response, jsonify, redirect, render_template, request
 
 from common import now as clock
-from common import (EVENT_LABELS, ROLES, active_interfaces, app_version, arp_state, connect,
-                    csv_list, dumps, fetch_peer, fmt_dur, fmt_ts, iface_gateway, iface_ipv4,
-                    iface_link_speed, iface_ready, jitter, load_conf, meta_get, role, run, unit_name)
+from common import (EVENT_LABELS, ROLES, Windows, active_interfaces, app_version, arp_state,
+                    connect, csv_list, dumps, fetch_peer, fmt_dur, fmt_ts, iface_gateway,
+                    iface_ipv4, iface_link_speed, iface_ready, jitter, link_is_slow, load_conf,
+                    merge_windows, meta_get, role, run, test_windows, unit_name,
+                    wifi_stuck_periods)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, template_folder=os.path.join(BASE, "templates"),
@@ -56,6 +58,36 @@ def link_speed(con, iface):
 
 def ev_end(e, now):
     return e["ts_end"] if e["ts_end"] not in (None, 0) else now
+
+
+_peer_tests = {}  # peer -> (fetched at, windows): the dashboard asks every minute
+
+
+def peer_test_windows(conf, since):
+    """The linked unit's own speed/backhaul test windows: they load this unit's path too
+    (the satellite's backhaul test runs across the gateway unit's link, and the gateway's
+    speed test fills the internet line both units use). None if it can't be reached."""
+    peers = csv_list(conf["general"]["peers"])
+    if not peers:
+        return []
+    peer = peers[0]
+    hit = _peer_tests.get(peer)
+    if hit and time.time() - hit[0] < 300 and hit[2] <= since:
+        return [w for w in hit[1] if w[1] >= since]
+    try:
+        wins = [(w["start"], w["end"], w["kind"])
+                for w in fetch_peer(peer, f"/api/tests?since={since}", timeout=4)]
+    except Exception:
+        return hit[1] if hit else None
+    _peer_tests[peer] = (time.time(), wins, since)
+    return wins
+
+
+def all_test_windows(con, conf, since):
+    """(this unit's and the linked unit's test windows, merged; peer reachable?)"""
+    own = test_windows(con, since)
+    peer = peer_test_windows(conf, since)
+    return merge_windows(own + (peer or [])), peer is not None
 
 
 # ------------------------------------------------------------------ API
@@ -160,6 +192,11 @@ def api_series():
         s["avg"].append(round(avg, 1) if avg is not None else None)
         s["max"].append(round(mx, 1) if mx is not None else None)
         s["loss"].append(round(loss, 1))
+    shade = [{"start": a, "end": b, "kind": k}
+             for a, b, k in all_test_windows(con, load_conf(), start)[0] if b >= start]
+    shade += [{"start": e["ts_start"], "end": ev_end(e, now), "kind": "monitor's Wi-Fi stuck"}
+              for e in con.execute("SELECT ts_start, ts_end FROM events WHERE kind='wifi_stuck' "
+                                   "AND (ts_end IS NULL OR ts_end>=?)", (start,))]
     wifi = [dict(r) for r in con.execute(
         "SELECT ts, signal_dbm, bssid FROM wifi WHERE ts>=? ORDER BY ts", (start,))]
     speed = [dict(r) for r in con.execute(
@@ -172,7 +209,8 @@ def api_series():
         "SELECT CAST((ts-?)/? AS INT)*?+? ts, AVG(ms) ms, 100.0*SUM(ms IS NULL)/COUNT(*) fail "
         "FROM dns WHERE ts>=? GROUP BY 1 ORDER BY 1",
         (start, bucket * 5, bucket * 5, start, start))]
-    return jsonify(series=series, wifi=wifi, speed=speed, dns=dns, start=start, end=now)
+    return jsonify(series=series, wifi=wifi, speed=speed, dns=dns, shade=shade, start=start,
+                   end=now)
 
 
 @app.route("/api/info")
@@ -184,6 +222,13 @@ def api_info():
                    eth0_speed=speed, eth0_duplex=duplex,
                    job_id=conf["general"]["job_id"], site=conf["general"]["site"],
                    test_start=start, now=now, version=app_version())
+
+
+@app.route("/api/tests")
+def api_tests():
+    """This unit's own speed/backhaul test windows, for the linked unit to leave out."""
+    since = float(request.args.get("since", 0))
+    return jsonify([{"start": a, "end": b, "kind": k} for a, b, k in test_windows(db(), since)])
 
 
 @app.route("/api/outages")
@@ -254,37 +299,109 @@ def setup():
                            wifi=wifi_status(conf))
 
 
+def stuck_wifi(con, conf, events, ifaces, start, now):
+    """{wifi iface: [(start, end)]} when the monitor's own Wi-Fi passed no traffic: what
+    the pinger logged live (wifi_stuck events), plus the same rule applied to the
+    recorded pings, so data from before the live check existed is handled too."""
+    min_s = float(conf["ping"]["wifi_stuck_s"])
+    out = {}
+    for iface in [i for i in ifaces if i.startswith("wl")]:
+        found = [(a, b, "") for a, b in wifi_stuck_periods(con, iface, start, now, min_s)] \
+            if min_s > 0 else []
+        found += [(e["ts_start"], e["end"], "") for e in events
+                  if e["kind"] == "wifi_stuck" and e["iface"] == iface]
+        if found:
+            out[iface] = [(a, b) for a, b, _ in merge_windows(found)]
+    return out
+
+
+def tag_events(events, tests, stuck):
+    """Mark outages that were the monitor's own doing, so they're listed but not counted:
+    ones that happened inside a speed/backhaul test and didn't outlast it, and Wi-Fi
+    outages (and its late address renewals) while the monitor's own Wi-Fi was stuck
+    or being reset."""
+    for e in events:
+        e.setdefault("during", None)
+        if e["kind"] in ("dhcp_renew_late", "dhcp_lease_lost") and any(
+                a <= e["ts_start"] <= b for a, b in stuck.get(e["iface"], [])):
+            e["during"] = "monitor's Wi-Fi stuck"  # a stuck link can't renew its address
+        if e["kind"] not in OUTAGE_KINDS:
+            continue
+        w = tests.covers(e["ts_start"], e["end"])
+        if w:
+            e["during"] = w[2]
+        elif e["iface"].startswith("wl") and (
+                any(a - 5 <= e["ts_start"] <= b + 60 for a, b in stuck.get(e["iface"], []))
+                or (e.get("detail") or "").startswith("monitor reset its own Wi-Fi")):
+            e["during"] = "monitor's Wi-Fi stuck"
+    return events
+
+
+def counted(evs):
+    return [e for e in evs if not e.get("during")]
+
+
+def link_check(con, start):
+    """Was this unit's cable slow (under 1000 Mb/s or half duplex) at any time in the test?"""
+    speed, duplex = link_speed(con, "eth0")
+    slow = [(speed, duplex)] if link_is_slow(speed, duplex) else []
+    for (detail,) in con.execute("SELECT detail FROM events WHERE kind='link_speed_change' AND "
+                                 "iface='eth0' AND ts_start>=?", (start,)):
+        for sp, dx in re.findall(r"(\d+) Mb/s (\w+) duplex", detail or ""):
+            if link_is_slow(int(sp), dx):
+                slow.append((int(sp), dx))
+    worst = min(slow) if slow else None
+    return {"speed": speed, "duplex": duplex, "slow": bool(slow),
+            "worst": f"{worst[0]} Mbps{' half duplex' if worst[1] == 'half' else ''}" if worst else None}
+
+
 def build_report(con):
     start, now = window(con)
     span = max(1, now - start)
+    conf = load_conf()
     events = [dict(e) for e in con.execute(
         "SELECT * FROM events WHERE ts_start>=? ORDER BY ts_start", (start,))]
     for e in events:
         e["end"] = ev_end(e, now)
         e["dur"] = e["end"] - e["ts_start"]
     ifaces = [r[0] for r in con.execute("SELECT DISTINCT iface FROM pings WHERE ts>=?", (start,))]
+    wins, peer_ok = all_test_windows(con, conf, start)
+    tests = Windows(wins)
+    stuck = stuck_wifi(con, conf, events, ifaces, start, now)
+    tag_events(events, tests, stuck)
 
     per_iface = {}
     for iface in ifaces:
         outs = [e for e in events if e["iface"] == iface and e["kind"] in OUTAGE_KINDS]
-        down = sum(e["dur"] for e in outs if e["kind"] != "link_down")
+        real = counted(outs)
+        down = sum(e["dur"] for e in real if e["kind"] != "link_down")
+        mine = Windows([(a, b, "stuck") for a, b in stuck.get(iface, [])])
+        stuck_s = sum(b - a for a, b in stuck.get(iface, []))
         targets = []
         for (t,) in con.execute("SELECT DISTINCT target FROM pings WHERE iface=? AND ts>=?",
                                 (iface, start)):
-            rtts = [r[0] for r in con.execute(
-                "SELECT rtt_ms FROM pings WHERE iface=? AND target=? AND ts>=? ORDER BY ts",
-                (iface, t, start))]
+            rtts, skipped = [], 0
+            for ts, rtt in con.execute("SELECT ts, rtt_ms FROM pings WHERE iface=? AND target=? "
+                                       "AND ts>=? ORDER BY ts", (iface, t, start)):
+                if tests.find(ts) or mine.find(ts):
+                    skipped += 1
+                else:
+                    rtts.append(rtt)
             ok = sorted(r for r in rtts if r is not None)
             targets.append({
-                "target": t, "n": len(rtts),
+                "target": t, "n": len(rtts), "skipped": skipped,
                 "loss": 100.0 * (len(rtts) - len(ok)) / len(rtts) if rtts else None,
                 "median": statistics.median(ok) if ok else None,
                 "p95": ok[int(len(ok) * 0.95) - 1] if len(ok) > 20 else None,
                 "jitter": jitter(rtts)})
         per_iface[iface] = {
-            "outages": outs, "count": len([e for e in outs if e["kind"] != "link_down"]),
-            "down": down, "longest": max([e["dur"] for e in outs] or [0]),
-            "avail": 100.0 * (1 - down / span), "targets": targets}
+            "outages": outs, "count": len([e for e in real if e["kind"] != "link_down"]),
+            "down": down, "longest": max([e["dur"] for e in real] or [0]),
+            "avail": 100.0 * (1 - down / max(1, span - stuck_s)), "targets": targets,
+            "stuck": stuck_s}
+    test_s = sum(min(b, now) - max(a, start) for a, b, _ in wins if b > start and a < now)
+    tests_info = {"n": len([w for w in test_windows(con, start)]), "seconds": test_s,
+                  "peer_ok": peer_ok, "linked": bool(csv_list(conf["general"]["peers"]))}
 
     speed = {}
     for iface in ifaces:
@@ -318,15 +435,59 @@ def build_report(con):
                     "median": statistics.median(worst) if worst else None,
                     "min": worst[0] if worst else None}
 
-    net = address_checks(con, start, events)
-    conf = load_conf()
+    net = address_checks(con, start, counted(events))
     my_role = role(conf)
-    combined = combine(conf, my_role, events, start)
-    findings = diagnose(per_iface, events, my_role, backhaul, combined, net)
+    combined = combine(conf, my_role, events, start, tests)
+    link = link_check(con, start)
+    peer_link = (combined or {}).get("peer_link") or {}
+    link["peer_slow"] = bool(peer_link.get("slow"))
+    link["peer_speed"] = peer_link.get("speed")
+    if speed:
+        for s in speed.values():
+            s["limited"] = link["slow"]
+    if backhaul:
+        backhaul["limited"] = link["slow"] or link["peer_slow"]
+    monitor = monitor_findings(link, per_iface, stuck, events, con, start, my_role, backhaul)
+    findings = diagnose(per_iface, counted(events), my_role, backhaul, combined, net)
     return dict(start=start, end=now, span=span, per_iface=per_iface, speed=speed, dns=dns,
-                wifi=wifi, devices=devices, events=events, findings=findings, role=my_role,
-                backhaul=backhaul, combined=combined, net=net,
+                wifi=wifi, devices=devices, events=events, findings=monitor + findings,
+                role=my_role, backhaul=backhaul, combined=combined, net=net, link=link,
+                tests=tests_info,
+                stuck={i: [{"start": a, "end": b} for a, b in p] for i, p in stuck.items()},
                 other=[e for e in events if e["kind"] not in OUTAGE_KINDS])
+
+
+def monitor_findings(link, per_iface, stuck, events, con, start, my_role, backhaul):
+    """Notes about the monitor itself (its cable, its own Wi-Fi), shown before the network
+    findings so nobody mistakes them for the customer's network."""
+    f = []
+    if link["slow"]:
+        lim = "speed test" if my_role == "gateway" else "backhaul"
+        f.append(("monitor", f"Our monitor's network cable connected at only {link['worst']}. "
+                             f"Its {lim} results below are limited by that cable or port, not by "
+                             "your internet service or network, so we've marked them. The "
+                             "other measurements (outages, delay, loss) are not affected."))
+    elif backhaul and link["peer_slow"]:
+        f.append(("monitor", f"The router unit's network cable connected at only "
+                             f"{link['peer_speed']} Mbps, so the backhaul figures below are "
+                             "limited by that cable, not by your mesh network."))
+    for iface, periods in stuck.items():
+        total = sum(b - a for a, b in periods)
+        resets = len([e for e in events if e["kind"] == "wifi_reset" and e["iface"] == iface])
+        sig = sorted(r[0] for r in con.execute(
+            "SELECT signal_dbm FROM wifi WHERE ts>=? AND signal_dbm IS NOT NULL", (start,)))
+        med = sig[len(sig) // 2] if sig else None
+        text = (f"Our monitor's own Wi-Fi stopped passing traffic {len(periods)} time(s), "
+                f"{fmt_dur(total)} in total, while its wired connection through the same spot "
+                "kept working. "
+                + (f"We reset it {resets} time(s). " if resets else "")
+                + "This was most likely the monitor itself, not your network, so we've left "
+                  "that time out of the Wi-Fi figures.")
+        if med is not None and med > -35:
+            text += (f" Its Wi-Fi signal was very strong ({med:.0f} dBm), which means it sat "
+                     "right next to the access point; that close, a Wi-Fi radio can overload.")
+        f.append(("monitor", text))
+    return f
 
 
 def address_checks(con, start, events):
@@ -454,7 +615,7 @@ def diagnose(per_iface, events, my_role="gateway", backhaul=None, combined=None,
                              "the main router still answered."
                              + ("" if linked else " Compare with the router unit's report: if it saw the "
                                                   "same times, the internet line is the cause.")))
-        if backhaul and backhaul["median"] is not None:
+        if backhaul and backhaul["median"] is not None and not backhaul.get("limited"):
             slow = backhaul["min"] < 50
             f.append(("loss" if slow else "clean",
                       f"Backhaul speed between this satellite and the main router was typically "
@@ -502,7 +663,7 @@ VERDICTS = {
 }
 
 
-def combine(conf, my_role, events, start):
+def combine(conf, my_role, events, start, tests=None):
     """Line up this unit's outages with a peer unit's: the runbook's Logger A / Logger B table."""
     peers = csv_list(conf["general"]["peers"])
     if not peers:
@@ -516,10 +677,12 @@ def combine(conf, my_role, events, start):
     if info.get("role") == my_role:
         return {"error": f"Both units are set to the '{my_role}' role. Set one to gateway "
                          "and one to satellite.", "peer": peer}
-    mine = [e for e in events if e["iface"] == "eth0" and e["kind"] in OUTAGE_KINDS]
-    theirs = [e for e in peer_ev if e["iface"] == "eth0" and e["kind"] in OUTAGE_KINDS]
-    for e in theirs:
+    for e in peer_ev:
         e["dur"] = e["end"] - e["ts_start"]
+    if tests:  # the same test windows (both units') apply to the peer's events
+        tag_events(peer_ev, tests, {})
+    mine = [e for e in counted(events) if e["iface"] == "eth0" and e["kind"] in OUTAGE_KINDS]
+    theirs = [e for e in counted(peer_ev) if e["iface"] == "eth0" and e["kind"] in OUTAGE_KINDS]
     A, B = (mine, theirs) if my_role == "gateway" else (theirs, mine)
     for e in A:
         e["unit"] = "A"
@@ -549,7 +712,9 @@ def combine(conf, my_role, events, start):
                    b=", ".join(EVENT_LABELS[k] for k in sorted(b)) or "Clean",
                    dur=inc["end"] - inc["start"])
         counts[v] = counts.get(v, 0) + 1
-    return {"peer": peer, "peer_role": info.get("role"), "peer_site": info.get("site", ""),
+    sp, dx = info.get("eth0_speed"), info.get("eth0_duplex")
+    return {"peer_link": {"speed": sp, "duplex": dx, "slow": link_is_slow(sp, dx)},
+            "peer": peer, "peer_role": info.get("role"), "peer_site": info.get("site", ""),
             "peer_start": info.get("test_start"), "incidents": incidents, "counts": counts,
             "skew": abs((info.get("now") or clock()) - clock())}
 

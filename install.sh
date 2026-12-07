@@ -125,7 +125,13 @@ cat <<EOF
      $TOPIC
    (Anyone who knows the topic name can read the alerts. Keep it private.)
 
- IMPORTANT, in the Tailscale admin console: open this machine and choose
- "Disable key expiry", or remote access stops working after ~180 days.
+ IMPORTANT, in the Tailscale admin console (README "Tailscale access policy"):
+  - The machine should carry the tag:netmon tag (use a tagged auth key, or
+    Machines > this Pi > ... > Edit ACL tags). A tagged machine has key expiry
+    off; otherwise choose "Disable key expiry", or remote access stops after
+    about 180 days.
+  - The access policy must let you reach tag:netmon (ports 80 and 22) and let
+    tag:netmon reach tag:netmon on port 80, or the dashboard, SSH and the
+    two-unit view won't work.
 ==================================================================
 EOF

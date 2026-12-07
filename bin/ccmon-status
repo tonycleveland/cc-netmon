@@ -13,6 +13,22 @@ for n in /sys/class/net/eth*; do
   else echo "$(basename "$n"): $sp Mb/s $dx duplex"; fi
 done
 echo "== Tailscale"; tailscale status --self --peers=false 2>/dev/null | head -1; tailscale ip -4 2>/dev/null
+echo "== Linked unit"
+python3 - <<'PY'
+import sys
+sys.path.insert(0, "/opt/ccmon/ccmon")
+from common import csv_list, fetch_peer, load_conf
+peers = csv_list(load_conf()["general"]["peers"])
+if not peers:
+    print("none (one-unit job)")
+for p in peers:
+    try:
+        i = fetch_peer(p, "/api/info", timeout=5)
+        print(f"{p}: reachable, role {i.get('role')}, cable {i.get('eth0_speed') or '?'} Mb/s")
+    except Exception as e:
+        print(f"{p}: NOT reachable ({e}). Check that it's on, and that the Tailscale policy lets "
+              "tag:netmon reach tag:netmon on port 80 (README 'Tailscale access policy')")
+PY
 echo "== Clock synced: $(timedatectl show -p NTPSynchronized --value)  ($(date))"
 echo "== Last 10 events"
 sqlite3 -header -column /var/lib/ccmon/ccmon.db "SELECT datetime(ts_start,'unixepoch','localtime') start, CASE WHEN ts_end>ts_start THEN CAST(ts_end-ts_start AS INT)||'s' WHEN ts_end IS NULL OR ts_end=0 THEN 'ongoing' ELSE '' END dur, kind, iface, detail FROM events ORDER BY ts_start DESC LIMIT 10" 2>/dev/null

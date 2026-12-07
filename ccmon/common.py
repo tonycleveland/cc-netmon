@@ -21,7 +21,7 @@ DEFAULTS = {
     "general": {"customer": "Unassigned", "job_id": "", "site": "",
                 "interfaces": "eth0,wlan0", "wifi_connection": "ccmon-wifi",
                 "role": "gateway", "peers": ""},
-    "ping": {"targets": "1.1.1.1,8.8.8.8", "outage_seconds": "3"},
+    "ping": {"targets": "1.1.1.1,8.8.8.8", "outage_seconds": "3", "wifi_stuck_s": "120"},
     "probe": {"state_interval_s": "10", "dns_names": "microsoft.com,google.com",
               "dns_interval_s": "auto", "speedtest_interval_min": "auto",
               "lan_scan_interval_min": "auto", "backhaul_interval_min": "auto",
@@ -39,14 +39,14 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts_start REAL, ts_end 
     kind TEXT, iface TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts_start);
 CREATE TABLE IF NOT EXISTS speedtests(ts REAL, iface TEXT, down_mbps REAL, up_mbps REAL,
-    ping_ms REAL, jitter_ms REAL, server TEXT, error TEXT);
+    ping_ms REAL, jitter_ms REAL, server TEXT, error TEXT, ts_start REAL);
 CREATE TABLE IF NOT EXISTS dns(ts REAL, iface TEXT, name TEXT, server TEXT, ms REAL);
 CREATE TABLE IF NOT EXISTS wifi(ts REAL, ssid TEXT, bssid TEXT, signal_dbm REAL,
     freq_mhz REAL, tx_mbps REAL);
 CREATE TABLE IF NOT EXISTS devices(mac TEXT PRIMARY KEY, ip TEXT, vendor TEXT,
     first_seen REAL, last_seen REAL);
 CREATE TABLE IF NOT EXISTS backhaul(ts REAL, peer TEXT, peer_ip TEXT, to_peer_mbps REAL,
-    from_peer_mbps REAL, retransmits INTEGER, error TEXT);
+    from_peer_mbps REAL, retransmits INTEGER, error TEXT, ts_start REAL);
 CREATE TABLE IF NOT EXISTS dhcp(ts REAL, iface TEXT, server TEXT, server_mac TEXT,
     offered_ip TEXT, router TEXT, dns TEXT, lease_s REAL, ms REAL, error TEXT);
 CREATE TABLE IF NOT EXISTS leases(ts REAL, iface TEXT, server TEXT, ip TEXT, lease_s REAL,
@@ -55,6 +55,17 @@ CREATE TABLE IF NOT EXISTS arp(ts REAL, iface TEXT, target TEXT, ms REAL, macs T
 CREATE INDEX IF NOT EXISTS arp_ts ON arp(ts);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
+# Columns added after the first release: (table, column, type). connect() adds any
+# that an older database is missing. `ts` stays the time a test finished.
+ADDED_COLUMNS = (("speedtests", "ts_start", "REAL"), ("backhaul", "ts_start", "REAL"))
+
+
+def migrate(con):
+    for table, col, typ in ADDED_COLUMNS:
+        cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+        if col not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    con.commit()
 
 # Event kinds and their plain-language labels (used by dashboard and report)
 EVENT_LABELS = {
@@ -78,6 +89,9 @@ EVENT_LABELS = {
     "dhcp_lease_lost": "Monitor lost its network address",
     "dhcp_renew_late": "Monitor's address renewal overdue",
     "gateway_arp_conflict": "Two devices claim to be the router",
+    "wifi_stuck": "Monitor's own Wi-Fi stopped passing traffic",
+    "wifi_reset": "Monitor reset its own Wi-Fi",
+    "wifi_recovered": "Monitor's own Wi-Fi working again",
     "note": "Note",
 }
 
@@ -147,6 +161,7 @@ def connect(readonly=False):
         con = sqlite3.connect(DB_PATH, timeout=10)
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        migrate(con)
         try:
             os.chmod(DB_PATH, 0o664)
         except OSError:
@@ -351,6 +366,80 @@ def network_busy(con, iface="eth0", now=None, targets=None):
         if recent >= normal * BUSY_RTT_FACTOR and recent >= normal + BUSY_RTT_MIN_MS:
             return f"latency to {target} {recent:.0f} ms, normally {normal:.0f} ms"
     return None
+
+
+# ------------------------------------------------------------------ test windows
+# The monitor's own speed and backhaul tests fill the link for a while, and its pings
+# queue behind them. Pings inside a test window are kept but left out of loss and
+# latency figures. Tests logged before 2026-12-07 have only a finish time (`ts`), so
+# for those the window is estimated as 70 s before to 5 s after it.
+TEST_BEFORE_S, TEST_AFTER_S = 70, 5
+
+
+def test_windows(con, since=0):
+    """[(start, end, kind)] for this unit's own speed and backhaul tests."""
+    out = []
+    for table, kind in (("speedtests", "speed test"), ("backhaul", "backhaul test")):
+        for ts, t0 in con.execute(f"SELECT ts, ts_start FROM {table} WHERE ts>=?", (since,)):
+            out.append(((t0 - 1) if t0 else ts - TEST_BEFORE_S, ts + TEST_AFTER_S, kind))
+    return sorted(out)
+
+
+def merge_windows(wins):
+    """Sorted, non-overlapping [(start, end, kind)]."""
+    out = []
+    for a, b, k in sorted(wins):
+        if out and a <= out[-1][1]:
+            pa, pb, pk = out[-1]
+            out[-1] = (pa, max(pb, b), pk if pk == k else f"{pk} / {k}")
+        else:
+            out.append((a, b, k))
+    return out
+
+
+class Windows:
+    """Fast "is this time inside a window?" for a merged window list."""
+    def __init__(self, wins):
+        import bisect
+        self.wins = merge_windows(wins)
+        self.starts = [w[0] for w in self.wins]
+        self._bisect = bisect.bisect_right
+
+    def find(self, ts):
+        i = self._bisect(self.starts, ts) - 1
+        return self.wins[i] if i >= 0 and ts <= self.wins[i][1] else None
+
+    def covers(self, t0, t1, slack=5):
+        """The window an event from t0 to t1 lies inside (it didn't outlast it), or None."""
+        w = self.find(t0) or self.find(t0 + slack)
+        return w if w and t1 <= w[1] + slack else None
+
+
+# ------------------------------------------------------------------ stuck Wi-Fi
+def wifi_stuck_periods(con, iface, since, until, min_s, wired="eth0"):
+    """Times the monitor's Wi-Fi looked connected but passed no traffic: no reply from
+    the router over `iface` for at least `min_s` seconds while pings were still being
+    sent (so the link looked up) and the wired connection reached the router fine.
+    Same rule the pinger uses live; this finds it in recorded data too.
+    Returns [(start, end)]."""
+    rows = con.execute("SELECT ts, rtt_ms FROM pings WHERE iface=? AND target='gateway' "
+                       "AND ts>=? AND ts<=? ORDER BY ts", (iface, since, until)).fetchall()
+    cands, last_ok, last_row = [], None, None
+    for ts, rtt in rows:
+        if rtt is not None:
+            if last_ok is not None and last_row is not None and last_row - last_ok >= min_s:
+                cands.append((last_ok + 1, last_row))
+            last_ok = ts
+        last_row = ts
+    if last_ok is not None and last_row is not None and last_row - last_ok >= min_s:
+        cands.append((last_ok + 1, last_row))
+    out = []
+    for a, b in cands:
+        n, ok = con.execute("SELECT COUNT(*), SUM(rtt_ms IS NOT NULL) FROM pings WHERE iface=? "
+                            "AND target='gateway' AND ts BETWEEN ? AND ?", (wired, a, b)).fetchone()
+        if n and n >= 0.5 * (b - a) and (ok or 0) >= 0.9 * n:
+            out.append((a, b))
+    return out
 
 
 def jitter(rtts):

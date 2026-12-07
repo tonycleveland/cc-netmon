@@ -4,6 +4,7 @@ One `ping` process per (interface, target). Outage state is derived from
 "seconds since last good reply", so a crashed ping, a dead link and lost
 packets all count the same way.
 """
+import os
 import re
 import subprocess
 import sys
@@ -11,7 +12,8 @@ import threading
 import time
 
 from common import (Alerter, active_interfaces, arp_state, connect, csv_list, fmt_dur,
-                    fmt_span, iface_gateway, iface_label, iface_ready, load_conf, role)
+                    fmt_span, fmt_ts, iface_gateway, iface_label, iface_ready, load_conf,
+                    meta_set, role, run)
 
 REPLY = re.compile(r"^\[(\d+\.\d+)\].*icmp_seq=(\d+).*time=([\d.]+) ms")
 NOANSWER = re.compile(r"^\[(\d+\.\d+)\] no answer yet for icmp_seq=(\d+)")
@@ -20,6 +22,7 @@ conf = load_conf()
 OUTAGE_S = float(conf["ping"]["outage_seconds"])
 MIN_ALERT_S = float(conf["alerts"]["min_outage_seconds"])
 INET_TARGETS = csv_list(conf["ping"]["targets"])
+WIFI_STUCK_S = float(conf["ping"]["wifi_stuck_s"])
 alerter = Alerter(conf)
 UNIT_ROLE = role(conf)
 
@@ -132,6 +135,116 @@ def flusher():
             con.commit()
 
 
+# ---------------------------------------------------------------- stuck Wi-Fi
+# The Pi's Wi-Fi can look connected (iw shows an AP and signal) yet pass no traffic.
+# In the 2026-12-04..07 home run that lasted 10.6 h, about a foot from the AP. If the
+# router stops answering over Wi-Fi for WIFI_STUCK_S while the cable reaches it fine,
+# the fault is the monitor's own Wi-Fi: log it, alert once, and reset it.
+RESET_WAITS_S = (0, 120, 300, 900, 1800, 3600)  # before try 1, 2, 3...; then hourly
+DRIVER_RELOAD_FROM = 3   # from the 3rd try, also reload the Wi-Fi driver
+WIFI_DRIVERS = ("brcmfmac_wcc", "brcmfmac_cyw", "brcmfmac")  # Pi 5; dependents first
+stuck = {}               # iface -> {"id", "start", "resets", "next", "last_reset", "detail"}
+stuck_last = {}          # iface -> end of the last stuck incident (keeps its outage alert quiet)
+resetting = set()
+
+
+def wired_reaches_router(now):
+    return any(now - last_ok.get((i, "gateway"), 0) <= OUTAGE_S
+               for i in started if not is_wifi(i))
+
+
+def wifi_link(iface):
+    """(AP, signal dBm) as iw reports them; stale while the link is stuck."""
+    _, out, _ = run(["iw", "dev", iface, "link"])
+    ap = re.search(r"Connected to ([0-9a-f:]{17})", out)
+    sig = re.search(r"signal: (-?\d+)", out)
+    return (ap.group(1) if ap else "?"), (int(sig.group(1)) if sig else None)
+
+
+def reset_wifi(iface, n, ev_id, detail):
+    """Reconnect the Wi-Fi (and from try DRIVER_RELOAD_FROM, reload the driver first)."""
+    db = connect()
+    name = conf["general"]["wifi_connection"]
+    try:
+        meta_set(db, "wifi_reset_at", time.time())  # the probe then knows the drop is ours
+        how = "reconnect"
+        if n >= DRIVER_RELOAD_FROM:
+            how = "driver reload and reconnect"
+            for mod in WIFI_DRIVERS:
+                if os.path.exists(f"/sys/module/{mod}"):
+                    run(["modprobe", "-r", mod], timeout=30)
+            time.sleep(2)
+            run(["modprobe", "brcmfmac"], timeout=30)
+            time.sleep(8)  # let the adapter and NetworkManager come back
+        run(["nmcli", "connection", "down", name], timeout=30)
+        time.sleep(2)
+        rc, out, err = run(["nmcli", "--wait", "45", "connection", "up", name], timeout=60)
+        result = "reconnected" if rc == 0 else \
+            "reconnect failed: " + (err or out).strip().replace("\n", " ")[:150]
+        meta_set(db, "wifi_reset_at", time.time())
+        db.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
+                   (time.time(), time.time(), "wifi_reset", iface, f"try {n}: {how}; {result}"))
+        db.execute("UPDATE events SET detail=? WHERE id=?",
+                   (f"{detail}; reset {n} time(s)", ev_id))
+        db.commit()
+        print(f"{iface}: Wi-Fi reset try {n} ({how}): {result}", file=sys.stderr, flush=True)
+    finally:
+        resetting.discard(iface)
+        db.close()
+
+
+def check_stuck(con, now):
+    if WIFI_STUCK_S <= 0:
+        return
+    for iface, t0 in list(started.items()):
+        if not is_wifi(iface):
+            continue
+        st, ok_ts = stuck.get(iface), last_ok.get((iface, "gateway"))
+        if st is None:
+            age = now - (ok_ts or t0)
+            if link_ok.get(iface) and age >= WIFI_STUCK_S and wired_reaches_router(now):
+                ap, sig = wifi_link(iface)
+                start = (ok_ts or t0) + 1
+                detail = f"access point {ap}, signal {sig if sig is not None else '?'} dBm"
+                cur = con.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) "
+                                  "VALUES(?,?,?,?,?)", (start, None, "wifi_stuck", iface, detail))
+                con.commit()
+                stuck[iface] = {"id": cur.lastrowid, "start": start, "resets": 0, "next": now,
+                                "last_reset": 0, "detail": detail}
+                close = sig is not None and sig > -35
+                alerter.send(
+                    "Monitor's Wi-Fi stuck, resetting it",
+                    f"The monitor's Wi-Fi still shows connected to {ap}"
+                    f"{f' ({sig} dBm)' if sig is not None else ''} but has passed no traffic for "
+                    f"{fmt_dur(age)}, while its wired connection reaches the router fine. This is "
+                    "the monitor, not the customer's network. It will reset its Wi-Fi now and "
+                    "retry with longer gaps; that time is left out of the Wi-Fi results."
+                    + (f"\nThe signal is very strong ({sig} dBm): the Pi is probably right next to "
+                       "the access point. Move it a few feet away, to where calls happen."
+                       if close else ""), priority="high", tags="warning")
+            continue
+        if ok_ts and ok_ts > st["start"]:  # replies over Wi-Fi again
+            n = st["resets"]
+            how = ("on its own" if not n else
+                   f"after {n} reset(s), the last one fixed it" if ok_ts - st["last_reset"] < 300
+                   else f"on its own, after {n} reset(s) that didn't fix it")
+            con.execute("UPDATE events SET ts_end=? WHERE id=?", (ok_ts, st["id"]))
+            con.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
+                        (ok_ts, ok_ts, "wifi_recovered", iface,
+                         f"stuck for {fmt_dur(ok_ts - st['start'])} from {fmt_ts(st['start'])}; "
+                         f"working again {how}"))
+            con.commit()
+            stuck_last[iface] = ok_ts
+            del stuck[iface]
+        elif link_ok.get(iface) and now >= st["next"] and iface not in resetting:
+            st["resets"] += 1
+            st["last_reset"] = now
+            st["next"] = now + RESET_WAITS_S[min(st["resets"], len(RESET_WAITS_S) - 1)]
+            resetting.add(iface)
+            threading.Thread(target=reset_wifi, args=(iface, st["resets"], st["id"], st["detail"]),
+                             daemon=True).start()
+
+
 def outage_watcher():
     """Turns reachability into open/closed events and alerts."""
     con = connect()
@@ -149,6 +262,7 @@ def outage_watcher():
                         del last_ok[k]
                     started[iface] = now
                 link_ok[iface] = ready
+        check_stuck(con, now)
         for iface, t0 in list(started.items()):
             no_link = is_wifi(iface) and not link_ok.get(iface)
             if now - t0 < 15 and not no_link:  # grace period after start-up
@@ -175,8 +289,11 @@ def outage_watcher():
                     con.commit()
                     dur = now - ts_start
                     # ended because Wi-Fi dropped: the probe's "Wi-Fi disconnected"
-                    # alert covers it, so don't also blame the router
-                    if dur >= MIN_ALERT_S and not no_link:
+                    # alert covers it, so don't also blame the router. Same while the
+                    # monitor's own Wi-Fi was stuck: its own alert covers that.
+                    ours = is_wifi(iface) and (iface in stuck
+                                               or stuck_last.get(iface, 0) >= ts_start)
+                    if dur >= MIN_ALERT_S and not no_link and not ours:
                         title, body = outage_alert(kind, iface, ts_start, now, db=con)
                         alerter.send(title, body, priority="high", tags="rotating_light")
 
@@ -185,7 +302,7 @@ def main():
     # close any events left open by a crash or power loss
     con = connect()
     con.execute("UPDATE events SET ts_end=ts_start, detail='monitor restarted during event' "
-                "WHERE ts_end IS NULL AND kind IN ('internet_down','gateway_down')")
+                "WHERE ts_end IS NULL AND kind IN ('internet_down','gateway_down','wifi_stuck')")
     con.commit()
     threading.Thread(target=flusher, daemon=True).start()
     threading.Thread(target=outage_watcher, daemon=True).start()

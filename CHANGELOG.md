@@ -1,6 +1,39 @@
 # Changelog
 
 ## Unreleased
+- **The monitor's own tests no longer count against the network.** Speed and
+  backhaul tests now record their start time. The report leaves pings during
+  any test, from either unit, out of its loss, latency and jitter figures, and
+  says how much time it left out. Outages inside a test are listed as "not
+  counted". The dashboard's latency and loss charts shade test windows orange.
+  New `/api/tests` lets the linked unit fetch the windows. Older data uses an
+  estimated window (70 s before to 5 s after a test finished). Replaying the
+  2026-12-04 home test: gateway loss to 1.1.1.1 0.67% (was 0.77%), to the
+  router 0.03% (was 0.13%). The database gains a `ts_start` column on
+  `speedtests` and `backhaul`, added automatically on first start.
+- **Stuck Wi-Fi is detected and reset.** If the router doesn't answer over Wi-Fi
+  for 2 minutes (`wifi_stuck_s`) while the cable reaches it, the pinger logs
+  "Monitor's own Wi-Fi stopped passing traffic", sends one **Monitor's Wi-Fi
+  stuck** alert, and resets the Wi-Fi (now, then after 2, 5, 15, 30, 60 min,
+  then hourly; from the 3rd try it also reloads the driver). Each try and the
+  recovery are logged. The Wi-Fi drop the reset causes doesn't send its own
+  alert. The report leaves stuck time out of Wi-Fi figures and outage counts
+  (and a late address renewal caused by it), adds a note that it was most
+  likely the monitor, and mentions placement when the signal was very strong.
+  It also finds stuck periods in older data. Replaying the 2026-12-07 export:
+  one 10.6 h stall, and Wi-Fi loss 0.03% instead of about 19%. The detection
+  is checked against real data. **The reset and driver reload need a bench
+  test on a Pi.**
+- Slow cable now shows in the report: a note before the findings, and speed and
+  backhaul tiles marked "limited by monitor's link" when either unit's cable was
+  under 1000 Mb/s or half duplex during the test.
+- README: new **Tailscale access policy** section (tag `tag:netmon`, grants and
+  legacy acls, SSH rule) and the tagged auth key in the build steps. The
+  installer's closing message points to it. `ccmon-status` now shows whether
+  the linked unit is reachable.
+- `replay_export.py --check` now also checks the 2026-12-07 export pair, and the
+  item-2 checks for the 2026-12-04 pair are required. `simulate.py --check` covers
+  the slow-cable caveat, an outage inside a speed test, and stuck Wi-Fi.
 - Speed and backhaul tests wait while the network looks busy, so the monitor
   doesn't load the network during someone's call. "Busy" = 2 or more lost pings to
   one target, or latency at least double normal (and 15 ms higher), in the last

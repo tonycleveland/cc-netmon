@@ -6,6 +6,7 @@
 .finding{border-left:5px solid var(--blue6);padding:10px 14px;margin:8px 0;background:#fff;border-radius:6px}
 .finding.isp,.finding.gateway{border-color:var(--orange)}
 .finding.clean{border-color:var(--ok)}
+.finding.monitor{border-color:#9aa5ad;background:#f4f6f8}
 {% endblock %}
 {% block body %}
 <p class="noprint"><button onclick="window.print()">Print / save as PDF</button></p>
@@ -39,12 +40,14 @@
 {% for iface, p in r.per_iface.items() %}
 <div class="tile"><div class="k">{{ 'Wired connection' if iface == 'eth0' else 'Wi-Fi connection' }} ({{ iface }})</div>
 <div class="v">{{ '%.2f' % p.avail }}% up</div>
-<div>{{ p.count }} outage(s), {{ fmt_dur(p.down) }} total{% if p.longest %}, longest {{ fmt_dur(p.longest) }}{% endif %}</div></div>
+<div>{{ p.count }} outage(s), {{ fmt_dur(p.down) }} total{% if p.longest %}, longest {{ fmt_dur(p.longest) }}{% endif %}</div>
+{% if p.stuck %}<div class="muted" style="font-size:13px">Not counted: {{ fmt_dur(p.stuck) }} when our monitor's own Wi-Fi was stuck</div>{% endif %}</div>
 {% endfor %}
 {% for iface, s in r.speed.items() %}{% if s.down %}
 <div class="tile"><div class="k">Speed, {{ iface }} ({{ s.n }} tests)</div>
 <div class="v">{{ '%.0f' % s.down[1] }} / {{ '%.0f' % s.up[1] if s.up else '?' }} Mbps</div>
-<div class="muted">typical down / up · download ranged {{ '%.0f' % s.down[0] }}–{{ '%.0f' % s.down[2] }}</div></div>
+<div class="muted">typical down / up · download ranged {{ '%.0f' % s.down[0] }}–{{ '%.0f' % s.down[2] }}</div>
+{% if s.limited %}<div><span class="pill bad">limited by monitor's link</span></div>{% endif %}</div>
 {% endif %}{% endfor %}
 {% if r.dns.n %}<div class="tile"><div class="k">Name lookups (DNS)</div>
 <div class="v">{{ '%.0f' % r.dns.median if r.dns.median is not none else '–' }} ms</div>
@@ -54,7 +57,8 @@
 <div class="muted">weakest {{ '%.0f' % r.wifi.worst }} · {{ r.wifi.aps|length }} access point(s) · {{ r.wifi.roams }} roam(s)</div></div>{% endif %}
 {% if r.backhaul %}<div class="tile"><div class="k">Backhaul to main router ({{ r.backhaul.n }} tests)</div>
 <div class="v">{{ '%.0f' % r.backhaul.median if r.backhaul.median is not none else '–' }} Mbps</div>
-<div class="muted">typical · lowest {{ '%.0f' % r.backhaul.min if r.backhaul.min is not none else '–' }}{% if r.backhaul.fail %} · {{ r.backhaul.fail }} failed{% endif %}</div></div>{% endif %}
+<div class="muted">typical · lowest {{ '%.0f' % r.backhaul.min if r.backhaul.min is not none else '–' }}{% if r.backhaul.fail %} · {{ r.backhaul.fail }} failed{% endif %}</div>
+{% if r.backhaul.limited %}<div><span class="pill bad">limited by monitor's link</span></div>{% endif %}</div>{% endif %}
 {% if r.role == 'gateway' %}<div class="tile"><div class="k">Devices seen on network</div><div class="v">{{ r.devices }}</div></div>{% endif %}
 {% set d = r.net.dhcp %}{% if d %}<div class="tile"><div class="k">Address server (DHCP), {{ d.checks }} checks</div>
 <div class="v">{{ d.servers|length }} server{{ '' if d.servers|length == 1 else 's' }}</div>
@@ -75,21 +79,24 @@
 <td class="num">{{ '%.1f ms' % t.jitter if t.jitter is not none else '–' }}</td></tr>
 {% endfor %}{% endfor %}
 </table></div>
-<p class="muted" style="font-size:13px">For video calls, aim for under 1% lost, under 100 ms typical and under 30 ms jitter to internet destinations.</p></div>
+<p class="muted" style="font-size:13px">For video calls, aim for under 1% lost, under 100 ms typical and under 30 ms jitter to internet destinations.</p>
+{% if r.tests.seconds > 0 %}<p class="muted" style="font-size:13px">These figures leave out the {{ fmt_dur(r.tests.seconds) }} when our monitor{{ 's were' if r.tests.linked else ' was' }} running {{ 'their' if r.tests.linked else 'its' }} own speed tests, which fill the connection on purpose for a minute or so.{% if r.tests.linked and not r.tests.peer_ok %} We couldn't reach the other monitor, so only this one's tests were left out.{% endif %}</p>{% endif %}
+{% if r.stuck %}<p class="muted" style="font-size:13px">Wi-Fi figures also leave out the time our monitor's own Wi-Fi was stuck (see above).</p>{% endif %}</div>
 
 <h2>Outage log</h2>
 <div class="card"><div class="scroll"><table>
-<tr><th>Started</th><th>Ended</th><th class="num">Length</th><th>What happened</th><th>Connection</th></tr>
+<tr><th>Started</th><th>Ended</th><th class="num">Length</th><th>What happened</th><th>Connection</th><th>Note</th></tr>
 {% for e in r.events if e.kind in ('internet_down','gateway_down','link_down') %}
-<tr><td class="mono">{{ fmt_ts(e.ts_start) }}</td><td class="mono">{{ fmt_ts(e.end) }}</td><td class="num">{{ fmt_dur(e.dur) }}</td>
-<td>{{ labels.get(e.kind, e.kind) }}</td><td class="mono">{{ e.iface }}</td></tr>
-{% else %}<tr><td colspan="5" class="muted">No outages recorded.</td></tr>{% endfor %}
+<tr{% if e.during %} class="muted"{% endif %}><td class="mono">{{ fmt_ts(e.ts_start) }}</td><td class="mono">{{ fmt_ts(e.end) }}</td><td class="num">{{ fmt_dur(e.dur) }}</td>
+<td>{{ labels.get(e.kind, e.kind) }}</td><td class="mono">{{ e.iface }}</td>
+<td>{% if e.during %}Not counted: {{ "our monitor's own Wi-Fi was stuck" if 'stuck' in e.during else "during our monitor's own " ~ e.during }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No outages recorded.</td></tr>{% endfor %}
 </table></div></div>
 
 {% if r.other %}<h2>Other network changes</h2>
 <div class="card"><div class="scroll"><table>
 <tr><th>When</th><th>What happened</th><th>Detail</th></tr>
-{% for e in r.other[:100] %}<tr><td class="mono">{{ fmt_ts(e.ts_start) }}</td><td>{{ labels.get(e.kind, e.kind) }}</td><td class="mono">{{ e.detail }}</td></tr>{% endfor %}
+{% for e in r.other[:100] %}<tr><td class="mono">{{ fmt_ts(e.ts_start) }}</td><td>{{ labels.get(e.kind, e.kind) }}</td><td class="mono">{{ e.detail }}{% if e.during %} <span class="muted">(not counted: our monitor's own Wi-Fi was stuck)</span>{% endif %}</td></tr>{% endfor %}
 </table></div>{% if r.other|length > 100 %}<p class="muted">Showing first 100 of {{ r.other|length }}.</p>{% endif %}</div>{% endif %}
 
 <p class="muted" style="margin-top:30px;font-size:13px">Connected Craftsman LLC · Downingtown, PA · Handyman &amp; Smart Home Services.

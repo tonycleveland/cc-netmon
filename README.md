@@ -26,6 +26,24 @@ so on, but never go more than 12 hours without a test
 (`busy_max_interval_h`; 0 = always test on schedule). The backhaul test only
 looks at the path to the main router, since it never uses the internet line.
 
+The monitor's own tests are kept out of the results. Each speed and backhaul
+test records when it started and finished. The report leaves pings from those
+windows out of its loss, latency and jitter figures, and it uses the windows of
+**both** units, because the satellite's backhaul test also runs across the
+gateway unit's cable. An outage inside a test window is still listed, marked
+"not counted", unless it lasted longer than the test. The dashboard charts
+shade the test windows in orange.
+
+**Stuck Wi-Fi.** Sometimes the Pi's Wi-Fi looks connected but passes no
+traffic. If the router doesn't answer over Wi-Fi for 2 minutes
+(`wifi_stuck_s`, 0 = off) while the cable reaches it fine, that's the
+monitor's fault, not the customer's. The unit logs it, sends one alert and
+resets its Wi-Fi: right away, then after 2, 5, 15, 30 and 60 minutes, then
+hourly. From the third try it also reloads the Wi-Fi driver. The report
+leaves that time out of the Wi-Fi figures and says so. In the 2026-12-04 home
+test this happened with the Pi about a foot from the access point
+(-14 dBm), so place it a few feet away.
+
 Outages are classified the same way as Track B of the eero call-drop runbook:
 "internet down, gateway up" (ISP/modem) versus "gateway down" (router) versus
 "Wi-Fi down while wired was fine" (coverage/backhaul).
@@ -83,8 +101,10 @@ You need: Pi 5 + case + power supply, the 64 GB card, a computer with an SD
 reader, an Ethernet cable into your own router, and a free Tailscale account.
 
 1. **Tailscale.** Sign up at tailscale.com and install it on your phone and
-   laptop. Admin console → Settings → Keys → *Generate auth key* (one-off,
-   not reusable). Copy the `tskey-auth-...` value.
+   laptop. Set up the access policy once (see *Tailscale access policy*
+   below). Then go to Admin console → Settings → Keys → *Generate auth key*
+   (one-off, not reusable), and under *Tags* pick `tag:netmon`. Copy the
+   `tskey-auth-...` value. A tagged key tags the Pi as it joins.
 2. **Flash the card.** Install Raspberry Pi Imager. Choose *Raspberry Pi 5* →
    *Raspberry Pi OS (other)* → *Raspberry Pi OS Lite (64-bit)* → your card.
    In the customisation screens set:
@@ -109,8 +129,12 @@ reader, an Ethernet cable into your own router, and a free Tailscale account.
    At the end it prints your **ntfy alert topic**. Install the ntfy app on your
    phone and subscribe to it (see *Finding the alert topic later* if you
    missed it).
-5. **Tailscale admin console → Machines → cc-netmon-1 → Disable key expiry**
-   (and the same for cc-netmon-2). If you skip this, remote access quietly stops after about 180 days.
+5. **Tailscale admin console → Machines → cc-netmon-1.** Check that it shows
+   the `tag:netmon` tag and "Expiry disabled". Tailscale turns key expiry off
+   for tagged machines. If the Pi isn't tagged, use the machine's **...**
+   menu → *Edit ACL tags* to add `tag:netmon`, or choose *Disable key expiry*.
+   Do the same for cc-netmon-2. Without either, remote access quietly stops
+   after about 180 days.
 6. `sudo reboot`. Then from your phone or laptop (Tailscale on) open
    `http://cc-netmon-1/` (or `http://cc-netmon-2/`). You should see live
    status within a minute.
@@ -118,6 +142,51 @@ reader, an Ethernet cable into your own router, and a free Tailscale account.
    the card (Win32 Disk Imager on Windows, `dd` on Mac). Restore it only to
    this same Pi. For a second unit, run the installer fresh so it gets its
    own Tailscale identity. A cloned card would show up as the same machine.
+
+### Tailscale access policy
+
+Do this once per Tailscale account, before the first install. Without it,
+Tailscale SSH says "tailnet policy does not permit you to SSH to this node",
+dashboards on tagged units don't load, and the two units can't reach each
+other.
+
+In the admin console, open **Access controls** and add the following to the
+policy file. If it already has a `grants` section, add these entries to it
+(newer accounts use grants):
+
+```json
+"tagOwners": { "tag:netmon": ["autogroup:admin"] },
+"grants": [
+  { "src": ["autogroup:admin"], "dst": ["tag:netmon"], "ip": ["tcp:80", "tcp:22"] },
+  { "src": ["tag:netmon"],      "dst": ["tag:netmon"], "ip": ["tcp:80"] }
+],
+"ssh": [
+  { "action": "check", "src": ["autogroup:admin"], "dst": ["tag:netmon"],
+    "users": ["<pi-username>", "root"] }
+]
+```
+
+Older accounts have an `acls` section instead. In that case, use these
+entries in place of the `grants` entries:
+
+```json
+"acls": [
+  { "action": "accept", "src": ["autogroup:admin"], "dst": ["tag:netmon:80,22"] },
+  { "action": "accept", "src": ["tag:netmon"],      "dst": ["tag:netmon:80"] }
+],
+```
+
+Replace `<pi-username>` with the username you set in Raspberry Pi Imager.
+
+- **The second rule (unit to unit) is required for two-unit kits.** Without
+  it the combined report and the satellite's backhaul test fail quietly.
+  `ccmon-status` shows whether a unit can reach its linked unit.
+- Tagged machines belong to the tag, not to you. Tailscale's default rules
+  cover only your own untagged devices, which is why these rules are needed.
+- To tag a Pi that's already installed, use admin console → Machines → the
+  Pi → **...** → *Edit ACL tags*. Nothing needs to change on the Pi.
+- `"action": "check"` asks you to sign in to Tailscale again now and then
+  before SSH. Use `"accept"` if that gets in the way.
 
 ### Finding the alert topic later
 
@@ -166,6 +235,7 @@ outage the Pi can't send anything.
 | **Address server changed** | A different device is now handing out addresses: a router was swapped or reset, or a second one took over. |
 | **Monitor lost its network address** | The Pi's DHCP lease went away while still connected. Other devices are likely affected too. |
 | **Two devices claim to be the router** | More than one device answered ARP for the router's address. |
+| **Monitor's Wi-Fi stuck, resetting it** | The Pi's own Wi-Fi shows connected but passes no traffic while its cable works. The monitor's fault, not the customer's. It resets itself; that time is left out of the report. If it says the signal is very strong, move the Pi a few feet from the access point. |
 | **Cable connected at only 10 (or 100) Mb/s** | The monitor's own cable or the port it's in is faulty or old. Speed and backhaul results are capped by it, not by the internet. Swap the cable or port; the dashboard's Network panel shows the speed. |
 
 Outages shorter than `min_outage_seconds` (10 s by default) are logged but

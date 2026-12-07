@@ -99,10 +99,20 @@ def wifi_detail(iface):
     return ssid.strip(), state.strip()
 
 
+RESET_DETAIL = "monitor reset its own Wi-Fi"
+
+
+def reset_by_monitor():
+    """Did the pinger just reset the Wi-Fi to unstick it? Then a drop is ours, not news."""
+    return time.time() - float(meta_get(con, "wifi_reset_at", 0) or 0) < 120
+
+
 def link_down_event(iface, why):
     if iface.startswith("wl"):
         ssid, state = wifi_detail(iface)
         why = f"Wi-Fi not connected to '{ssid}' ({state or why})"
+        if reset_by_monitor():
+            why = f"{RESET_DETAIL} ({why})"
     event("link_down", iface, why, ts_end=0)
 
 
@@ -146,13 +156,14 @@ def check_state():
         was, now_up = connected(iface, old), connected(iface, st)
         if was and not now_up:
             link_down_event(iface, f"link went {st['link']}" if st["link"] != "up" else "no address")
-        row = con.execute("SELECT id, ts_start FROM events WHERE kind='link_down' AND iface=? "
-                          "AND ts_end=0 ORDER BY id DESC LIMIT 1", (iface,)).fetchone()
+        row = con.execute("SELECT id, ts_start, detail FROM events WHERE kind='link_down' AND "
+                          "iface=? AND ts_end=0 ORDER BY id DESC LIMIT 1", (iface,)).fetchone()
         if row and now_up:
             con.execute("UPDATE events SET ts_end=? WHERE id=?", (now, row[0]))
             con.commit()
             dur = now - row[1]
-            if wl and (dur >= MIN_ALERT_S or row[0] in wifi_alerted):
+            ours = (row[2] or "").startswith(RESET_DETAIL)  # the stuck-Wi-Fi alert covers it
+            if wl and not ours and (dur >= MIN_ALERT_S or row[0] in wifi_alerted):
                 ssid, _ = wifi_detail(iface)
                 alerter.send(f"Wi-Fi back after {fmt_dur(dur)}" if row[0] in wifi_alerted
                              else f"Wi-Fi dropped, {fmt_dur(dur)}",
@@ -214,6 +225,7 @@ def check_speed():
         ip, _ = iface_ipv4(iface)
         if not ip:
             continue
+        t0 = time.time()  # start of the test window (see test_windows in common.py)
         down = up = png = jit = None
         server = err = None
         if shutil.which("librespeed-cli"):
@@ -236,8 +248,9 @@ def check_speed():
                 err = (e or out)[:300] or "no output"
         else:
             err = "no speed test tool installed"
-        con.execute("INSERT INTO speedtests VALUES(?,?,?,?,?,?,?,?)",
-                    (time.time(), iface, down, up, png, jit, server, err))
+        con.execute("INSERT INTO speedtests(ts,iface,down_mbps,up_mbps,ping_ms,jitter_ms,server,"
+                    "error,ts_start) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (time.time(), iface, down, up, png, jit, server, err, t0))
         con.commit()
         if err:
             event("speedtest_fail", iface, err[:200])
@@ -448,14 +461,16 @@ def check_backhaul():
             continue
         up = down = retr = None
         err = None
+        t0 = time.time()
         try:
             up, retr = iperf(ip, src, reverse=False)
             time.sleep(2)
             down, _ = iperf(ip, src, reverse=True)
         except (RuntimeError, ValueError, KeyError) as e:
             err = str(e)[:200]
-        con.execute("INSERT INTO backhaul VALUES(?,?,?,?,?,?,?)",
-                    (time.time(), peer, ip, up, down, retr, err))
+        con.execute("INSERT INTO backhaul(ts,peer,peer_ip,to_peer_mbps,from_peer_mbps,"
+                    "retransmits,error,ts_start) VALUES(?,?,?,?,?,?,?,?)",
+                    (time.time(), peer, ip, up, down, retr, err, t0))
         con.commit()
         if err:
             event("backhaul_fail", "eth0", f"to {peer} ({ip}): {err}")

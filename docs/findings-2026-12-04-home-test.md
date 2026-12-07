@@ -1,4 +1,4 @@
-# Home bench test: findings and change requests (2026-12-04)
+# Home bench test: findings and change requests (2026-12-04, updated 2026-12-07)
 
 **For:** the coding session working on `cc-netmon`.
 **From:** the analysis of two raw-data exports taken at the end of a 92.5-hour test
@@ -10,14 +10,17 @@ was written, the working tree also had uncommitted edits in `pinger.py`,
 pointers, not exact locations. Check each item against the current code before
 changing anything. Some may already be handled.
 
-## Progress (updated 2026-12-04)
+## Progress (updated 2026-12-07)
 
 | Item | Status |
 |---|---|
 | 9. Replay exports | **Done.** `tools/replay_export.py GW.zip SAT.zip --check`. Checks for items not built yet print as PENDING; make each one required when its item lands. |
-| 1. Slow Ethernet link | **Mostly done.** Recorded every 10 s, `link_speed_change` event, one alert when slow, dashboard Network panel, `/api/info`, `ccmon-status`. Still to do: report warning and "limited by monitor's link" caveat on speed/backhaul tiles. Needs a Pi check. |
-| 2. Test load / skew | **Partly done.** Heavy tests now wait while the network looks busy (backoff 10, 20, 40... min, max 12 h, `busy_max_interval_h`). Still to do: record test start/end, leave test windows (both units) out of figures, shade them on charts. Backhaul interval and iperf3 length not changed yet (open question for Tony). |
-| 3, 4, 5, 6, 7, 8, 10, 11, 12 | Not started. Suggested order: 2, 3, 4, 5, 10, then the rest; 12 is docs only. |
+| 1. Slow Ethernet link | **Done.** Recorded, alerted, on dashboard/status/API, and in the report (note + "limited by monitor's link" on tiles, including the peer's cable for backhaul). Reading `/sys/class/net` needs a Pi check. |
+| 2. Test load / skew | **Done.** Tests record `ts_start`; both units' windows are left out of figures, outages inside them listed as not counted, charts shaded. Replay: 0.67% / 0.03%. Busy-network backoff as before. Backhaul interval and iperf3 length unchanged (open question for Tony). Optional "latency under load" figure not built. |
+| 12. Tailscale docs | **Done.** README section, build steps use a tagged auth key, installer message, `ccmon-status` peer check. No `--advertise-tags` flag (a tagged auth key covers it). |
+| 13. Stuck Wi-Fi | **Done, needs bench test.** Live detection + reset in the pinger; the report also finds it in recorded pings. Replay of 12-07: one 10.6 h period, wlan0 loss 0.03%. Reset and driver reload unverified on hardware. "Both units' Wi-Fi down at once" exclusion not built (the cable check covers a shared cause). |
+| 6 | Not started (medium). The stuck-Wi-Fi note already mentions placement when the signal was above -35 dBm. |
+| 3, 4, 5, 7, 8, 10, 11, 14 | Not started. Suggested order: 6, 3, 4, 5, 10, then the rest. |
 
 ## Test setup and data
 
@@ -25,7 +28,7 @@ changing anything. Some may already be handled.
 |---|---|---|
 | Wired to | main router (192.168.86.1) | a mesh satellite's Ethernet port |
 | Wi-Fi | off | on, SSID "<home SSID>", mostly AP `<satellite AP>` |
-| Export | `ccmon-export-20261204-0838.zip` | `ccmon-export-20261204-0837.zip` |
+| Export | `ccmon-export-20261204-0838-gateway.zip` | `ccmon-export-20261204-0837-satellite.zip` |
 | Window | Mon 11-30 12:06 to Fri 12-04 08:38 ET | same, start differs by 12 s |
 
 Both zips are in `.sim/exports/` (git-ignored on purpose: they hold real MAC
@@ -215,7 +218,7 @@ and power on".
 **Acceptance:** replaying the satellite export, no setup-period events appear in
 findings or counts, and the first chart bucket isn't flagged.
 
-### 6. Warn when the Wi-Fi vantage point is too close to an access point (low)
+### 6. Warn when the Wi-Fi vantage point is too close to an access point (medium, raised 2026-12-07)
 
 **Seen:** the satellite Pi's Wi-Fi signal was a median -23 dBm (worst -26) on
 its main AP. That means it sat about a foot from the satellite, so its Wi-Fi
@@ -226,6 +229,12 @@ data says nothing about coverage where people actually make calls.
   on the dashboard and in the report: "Monitor's Wi-Fi is right next to the
   access point. Move it to where the calls happen to test coverage."
 - Add the same advice to README / setup page text.
+
+**Second run (2026-12-07):** -14 dBm median on the satellite's radio, even closer.
+That's strong enough to overload a Wi-Fi radio, and it's the leading suspect for the
+10.6-hour stuck link in item 13. Suggested thresholds: note above -35 dBm,
+**warning above -25 dBm** ("too close: can cause the monitor's own Wi-Fi to
+fail"). Good placement is roughly -50 to -65 dBm.
 
 ### 7. Count late replies as late, not lost (low, data accuracy)
 
@@ -341,6 +350,117 @@ Notes for the README:
   install steps to match.
 - Optional: have `ccmon-status` report whether the peer's `/api/info` is
   reachable, so a missing tag-to-tag grant shows up right away.
+
+## Part 3: second home run (2026-12-04 to 2026-12-07)
+
+**Data:**
+- `.sim/exports/ccmon-export-20261207-1052-gateway.zip` (`cc-netmon-1`)
+- `.sim/exports/ccmon-export-20261207-1052-satellite.zip` (`cc-netmon-2`)
+- Fri 12-04 10:37 to Mon 12-07 10:52 ET, 72.2 h. Both units at `1000/full`
+  (cable replaced; item 1 recording confirmed working).
+- Test windows below are approximate: tests still log only their end time.
+  Taken as 70 s before to 5 s after.
+
+### What the network did (context only)
+
+| | Result |
+|---|---|
+| Internet loss, both units (cable) | 0.02–0.03% (last run 0.67%) |
+| Router target, gateway unit | 0 lost over 72 h |
+| Router hangs / mesh link drops | none |
+| Internet blips seen by both units | 4, each 3–11 s: Fri 14:55, Fri 19:28, Sun 12:33, Mon 07:42 |
+| Internet blips seen by one unit only | 3, each ≤6.6 s: GW Fri 15:05; SAT eth0 Mon 03:33; SAT wlan0 Sat 14:14 (likely noise) |
+| Speed, 36 tests | down median 720 (min 258 Sat 05:00, max 762); up median 39 (max 40) Mbps |
+| Mesh link speed (iperf3), 73 tests | to router median 659 (min 381), from router median 676 (min 470) Mbps; retransmits median about 505 |
+| Delay under load (inside test windows) | internet p95 about 57–64 ms vs about 20 ms idle; max about 1 s |
+| DNS | 8,562 lookups, 0.02% failed, median 23 ms |
+| DHCP | 288 of 288 checks answered by 192.168.86.1 only |
+| Satellite router target, cable | 269 short spikes over 200 ms, outside tests (about 4/h, isolated); p99 31 ms. Normal for wireless backhaul. |
+
+### 13. Detect and recover a stuck Wi-Fi link (high, new)
+
+**Seen:** satellite unit wlan0, **Fri 12-04 20:43:35 to Sat 12-05 07:22 (10.6 h).**
+- About 90% of wlan0 pings to the router, 1.1.1.1 and 8.8.8.8 got no answer.
+  Hourly loss was 100% from 21:00 to 06:00.
+- `iw` kept reporting it connected to AP `<satellite AP>` at -14 dBm with a
+  constant 433 Mbps rate: stale values, a link that looked connected but passed
+  no data.
+- The pinger logged one `gateway_down` on wlan0 lasting 38,347 s. A
+  `dhcp_renew_late` (overdue 2 h 24 m) at Sat 01:02 was a side effect.
+- It only recovered when NetworkManager dropped the link (`link_down` Sat
+  07:22:41) and rejoined, this time to the main router's radio
+  `<router AP>` at -58 dBm. It roamed back to the satellite AP Sun 07:22.
+- **The same Pi's cable path through the same satellite was clean** in that
+  window (0.008–0.013% loss, router 0%). So the satellite and the mesh link were
+  fine, and the fault was between the Pi's Wi-Fi and the satellite's radio.
+- The most likely cause is the -14 dBm placement (item 6) or a Pi Wi-Fi driver
+  stall. With no other device being measured on that satellite, we can't fully
+  rule out the satellite's radio serving all its Wi-Fi devices badly.
+
+**Why it matters:** half a night of Wi-Fi data was lost without anyone knowing,
+and the report would count a 10.6 h Wi-Fi outage against the customer's network.
+
+**Change:**
+- In the pinger or probe: if wlan0 can't reach the router for 120 s (setting
+  `wifi_stuck_s`) **while eth0 can**, treat the monitor's Wi-Fi as stuck:
+  - log a new event `wifi_stuck` (EVENT_LABELS: "Monitor's own Wi-Fi stopped
+    passing traffic") with the AP, signal and duration
+  - recover with `nmcli connection down ccmon-wifi && nmcli connection up
+    ccmon-wifi`, with backoff (2, 5, 15 min…) and at most a few tries per hour
+  - log `wifi_recovered` and whether reconnecting fixed it
+  - send one alert per incident
+- If reconnecting doesn't help, as an optional next step reload the driver:
+  `modprobe -r brcmfmac && modprobe brcmfmac`. Log it.
+- Report and findings:
+  - Time inside `wifi_stuck` is **monitor downtime**. Leave it out of Wi-Fi
+    availability and loss figures, and out of the "Wi-Fi lost its connection
+    while wired was fine" finding.
+  - Show a separate note: "The monitor's Wi-Fi stalled for X; we reset it N
+    times. This was the monitor, not your network", plus the placement hint
+    if the signal was above -35 dBm.
+  - Keep the raw pings.
+- If the Wi-Fi radio of both units goes down at the same time, or eth0 is also
+  down, it is **not** `wifi_stuck`. That goes through normal outage handling.
+
+**Acceptance (replay of the 12-07 exports):**
+- Exactly one `wifi_stuck` incident at Fri 12-04 about 20:43, about 10.6 h
+  (replay can't reconnect, so duration matches the data).
+- Satellite unit wlan0 loss figures in the report exclude it, giving about
+  0.02–0.03% instead of about 19%.
+- No "Wi-Fi lost its connection" finding for that period.
+- The note above appears.
+
+### 14. Ping restarts add extra rows while a link is down (low, data accuracy)
+
+**Seen:**
+- During the stuck period, wlan0 logged 273,616 rows to 1.1.1.1, against
+  259,651 on eth0 over the same 72 h: about 14,000 extra, all "lost".
+- When `ping` exits (unreachable), the worker records a loss row on exit, then
+  more as it restarts. Those come on top of the per-second rows.
+
+**Why it matters:** whole-test wlan0 loss reads 19.1% where 1 row per second
+would give about 14.8% (the 10.6 h stuck window over 72 h). Loss figures shouldn't depend on how often `ping`
+restarts.
+
+**Change:**
+- Record at most one row per target per second. When a worker is down or
+  restarting, fill each missed second with one lost row, or bucket by
+  `int(ts)` and keep the first row.
+- Fix together with item 7 (late replies) and item 8 (missing rows): one
+  row per second per target, each marked ok, late or lost.
+
+**Acceptance:** for both replays, every (unit, iface, target) has a row count
+within ±0.5% of the test length in seconds.
+
+### Replay expectations to add for the 12-07 exports (item 9)
+
+- Combined view: 4 internet-line incidents (Fri 14:55, Fri 19:28, Sun 12:33,
+  Mon 07:42; each ≤11 s). No router or backhaul incidents.
+- Satellite unit: one `wifi_stuck` (item 13). No "Wi-Fi coverage" finding.
+- Link speed `1000/full` on both units; no slow-link warning (item 1).
+- Speed tiles: about 720/39 Mbps; backhaul about 660 Mbps. No "limited by
+  monitor's link" caveat.
+- Satellite Wi-Fi placement warning shown (-14 dBm; item 6).
 
 ## Not requested
 

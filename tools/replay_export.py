@@ -13,9 +13,9 @@ The role of each unit comes from its data (speed tests, DHCP or the device list
 mean gateway; backhaul tests mean satellite). "Now" is frozen at the end of the
 data, so the report covers the same window it did on the real unit.
 
---check renders every page, and for the 2026-12-04 home bench test (see
-docs/findings-2026-12-04-home-test.md) also checks the diagnosis against what
-the raw data showed. Checks for fixes not built yet are reported as PENDING
+--check renders every page, and for the two home runs in
+docs/findings-2026-12-04-home-test.md (exports of 2026-12-04 and 2026-12-07)
+also checks the diagnosis against what the raw data showed. Checks for fixes not built yet are reported as PENDING
 and don't fail the run.
 
 Real exports hold real MAC addresses: keep them in .sim/ (git-ignored).
@@ -164,9 +164,9 @@ HOME_TEST = (
                   if et("2026-12-02 19:22:00") <= i["ts_start"] <= et("2026-12-02 19:24:00")]) == 1),
         ("no setup-period (Mon 12:07-12:29) incidents in the combined view", 5,
          lambda g, s: not [i for i in incidents(s) if i["start"] < et("2026-11-30 12:30:00")]),
-        ("gateway unit eth0 -> 1.1.1.1 loss about 0.67% with test windows left out", 2,
+        ("gateway unit eth0 -> 1.1.1.1 loss about 0.67% with test windows left out", None,
          lambda g, s: near(loss(g, "eth0", "1.1.1.1"), 0.67, 0.04)),
-        ("gateway unit eth0 -> router loss about 0.03% with test windows left out", 2,
+        ("gateway unit eth0 -> router loss about 0.03% with test windows left out", None,
          lambda g, s: near(loss(g, "eth0", "gateway"), 0.03, 0.03)),
         ("gateway unit: a bad period Tue 06:00 to Wed ~05:00 with peak hourly loss over 7%", 10,
          lambda g, s: any(near(p["start"], et("2026-12-01 06:00:00"), 3 * 3600)
@@ -174,7 +174,55 @@ HOME_TEST = (
                           and p["peak"] > 7 for p in g["bad_periods"])),
     ],
 )
-KNOWN = [HOME_TEST]
+
+
+def stuck_at(r, iface, when, hours, tol_h=0.2):
+    return [p for p in (r.get("stuck") or {}).get(iface, [])
+            if near(p["start"], et(when), 120) and near((p["end"] - p["start"]) / 3600, hours, tol_h)]
+
+
+def counted_outages(r, iface, t0, t1):
+    return [e for e in r["events"] if e["iface"] == iface and not e.get("during")
+            and e["kind"] in ("internet_down", "gateway_down", "link_down")
+            and et(t0) <= e["ts_start"] <= et(t1)]
+
+
+def median_of(r, iface, which):
+    return r["speed"][iface][which][1]
+
+
+ISP_BLIPS = ("2026-12-04 14:55:54", "2026-12-04 19:28:03", "2026-12-06 12:33:52",
+             "2026-12-07 07:42:47")
+HOME_TEST_2 = (
+    "second home run 2026-12-07", 1796398660.88,  # gateway unit's test_start
+    [
+        ("combined view: 4 internet-line incidents (Fri 14:55, Fri 19:28, Sun 12:33, Mon 07:42), each <= 12 s",
+         None, lambda g, s: [len(at(incidents(s, "isp"), w, 5)) for w in ISP_BLIPS] == [1, 1, 1, 1]
+         and len(incidents(s, "isp")) == 4 and all(i["dur"] <= 12 for i in incidents(s, "isp"))),
+        ("combined view: no router or backhaul incidents", None,
+         lambda g, s: not incidents(s, "router") and not incidents(s, "backhaul")),
+        ("satellite unit: one stuck-Wi-Fi period, Fri 20:43:35, about 10.6 h", None,
+         lambda g, s: len(s["stuck"].get("wlan0", [])) == 1
+         and len(stuck_at(s, "wlan0", "2026-12-04 20:43:35", 10.6)) == 1),
+        ("satellite unit: wlan0 loss to the internet about 0.02-0.03%, stuck period left out", None,
+         lambda g, s: all(loss(s, "wlan0", t) < 0.05 for t in ("1.1.1.1", "8.8.8.8"))),
+        ("satellite unit: no Wi-Fi outage counted during the stuck period", None,
+         lambda g, s: not counted_outages(s, "wlan0", "2026-12-04 20:43:00", "2026-12-05 07:23:00")),
+        ("satellite unit: report says the monitor's own Wi-Fi stalled", None,
+         lambda g, s: any(k == "monitor" and "own Wi-Fi stopped passing traffic" in t
+                          for k, t in s["findings"])),
+        ("both units at 1000/full: no slow-link warning or caveat", None,
+         lambda g, s: not g["link"]["slow"] and not s["link"]["slow"] and not s["link"]["peer_slow"]
+         and not g["speed"]["eth0"]["limited"] and not s["backhaul"]["limited"]
+         and not any("cable connected" in t for _, t in g["findings"] + s["findings"])),
+        ("speed about 720 / 39 Mbps; backhaul about 640-660 Mbps", None,
+         lambda g, s: near(median_of(g, "eth0", "down"), 720, 25) and near(median_of(g, "eth0", "up"), 39, 2)
+         and near(s["backhaul"]["median"], 650, 30)),
+        ("satellite unit: Wi-Fi placement warning (-14 dBm, right next to the access point)", 6,
+         lambda g, s: any(k == "placement" for k, _ in s["findings"])),
+    ],
+)
+KNOWN = [HOME_TEST, HOME_TEST_2]
 
 
 def run_checks(units, info):

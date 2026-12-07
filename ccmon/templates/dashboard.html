@@ -22,7 +22,9 @@
   <select id="hours" onchange="load()"><option value="1">1 hour</option><option value="6" selected>6 hours</option><option value="24">24 hours</option><option value="0">Whole test</option></select></h2>
 <div class="card"><div class="chart"><canvas id="lat"></canvas></div></div>
 <h2>Packet loss, % lost</h2>
-<div class="card"><div class="chart short"><canvas id="loss"></canvas></div></div>
+<div class="card"><div class="chart short"><canvas id="loss"></canvas></div>
+<p class="muted" style="font-size:12px;margin:6px 0 0"><span style="display:inline-block;width:12px;height:10px;background:rgba(249,118,19,.25)"></span> the monitors' own speed and backhaul tests, left out of the report's figures &nbsp;
+<span style="display:inline-block;width:12px;height:10px;background:rgba(91,103,112,.25)"></span> the monitor's own Wi-Fi was stuck</p></div>
 <div class="grid">
   <div class="card"><h2 style="margin-top:0">Wi-Fi signal (dBm)</h2><div class="chart mid"><canvas id="wifi"></canvas></div></div>
   <div class="card"><h2 style="margin-top:0">Speed tests &amp; backhaul (Mbps)</h2><div class="chart mid"><canvas id="speed"></canvas></div></div>
@@ -46,12 +48,24 @@ const PAL=['#094773','#F97613','#1175AE','#6b8e23','#8e44ad','#c0392b','#16a085'
 const PHONE=matchMedia('(max-width:600px)');
 const tfmt=v=>new Date(v*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const charts={};
-let span=[0,0];
-function draw(id,datasets,yopts={}){
+let span=[0,0], SHADE=[];
+// Bands behind the latency and loss charts: the monitors' own tests (orange) and
+// times the monitor's own Wi-Fi was stuck (grey). Those pings are kept but not counted.
+const shadePlugin={id:'shade',beforeDatasetsDraw(c){
+  const {ctx,chartArea:a,scales:{x}}=c;ctx.save();
+  for(const w of SHADE){
+    let x0=Math.max(a.left,x.getPixelForValue(w.start)),x1=Math.min(a.right,x.getPixelForValue(w.end));
+    if(x1<a.left||x0>a.right) continue;
+    if(x1-x0<2){x0-=1;x1+=1;}
+    ctx.fillStyle=w.kind.includes('stuck')?'rgba(91,103,112,.18)':'rgba(249,118,19,.18)';
+    ctx.fillRect(x0,a.top,x1-x0,a.bottom-a.top);
+  }
+  ctx.restore();}};
+function draw(id,datasets,yopts={},shade=false){
   if(charts[id]) charts[id].destroy();
   const phone=PHONE.matches, long=span[1]-span[0]>36*3600;
   const tick=v=>new Date(v*1000).toLocaleString([], long?{month:'short',day:'numeric',hour:'numeric'}:{hour:'numeric',minute:'2-digit'});
-  charts[id]=new Chart(document.getElementById(id),{type:'line',data:{datasets},
+  charts[id]=new Chart(document.getElementById(id),{type:'line',data:{datasets},plugins:shade?[shadePlugin]:[],
     options:{animation:false,parsing:false,spanGaps:false,responsive:true,maintainAspectRatio:false,
       interaction:{mode:'nearest',intersect:false},elements:{point:{radius:0}},
       scales:{x:{type:'linear',min:span[0],max:span[1],ticks:{callback:tick,maxRotation:0},
@@ -62,12 +76,12 @@ function draw(id,datasets,yopts={}){
 async function load(){
   const h=document.getElementById('hours').value;
   const d=await (await fetch('/api/series?hours='+h)).json();
-  span=[d.start,d.end];
+  span=[d.start,d.end]; SHADE=d.shade||[];
   const names=Object.keys(d.series);
   draw('lat',names.map((n,i)=>({label:n,borderColor:PAL[i%8],borderWidth:1.5,
-    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].avg[j]}))})),{beginAtZero:true});
+    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].avg[j]}))})),{beginAtZero:true},true);
   draw('loss',names.map((n,i)=>({label:n,borderColor:PAL[i%8],borderWidth:1.5,fill:false,
-    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].loss[j]}))})),{min:0,max:100});
+    data:d.series[n].x.map((x,j)=>({x,y:d.series[n].loss[j]}))})),{min:0,max:100},true);
   const aps=[...new Set(d.wifi.map(w=>w.bssid))];
   draw('wifi',aps.map((a,i)=>({label:'AP '+a,borderColor:PAL[i%8],borderWidth:1.5,
     data:d.wifi.filter(w=>w.bssid===a).map(w=>({x:w.ts,y:w.signal_dbm}))})));

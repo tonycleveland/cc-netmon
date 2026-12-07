@@ -90,15 +90,18 @@ Requirements as agreed with the owner (2026-11-29):
 |---|---|
 | pings | ts, iface, target (`gateway` / IP), rtt_ms (NULL = lost). ~40 MB/day with Wi-Fi on |
 | events | id, ts_start, ts_end, kind, iface, detail |
-| speedtests | ts, iface, down/up Mbps, ping, jitter, server, error |
-| backhaul | ts, peer, peer_ip, to/from peer Mbps, retransmits, error |
+| speedtests | ts (finished), iface, down/up Mbps, ping, jitter, server, error, ts_start (added 2026-12-07; NULL in older data) |
+| backhaul | ts (finished), peer, peer_ip, to/from peer Mbps, retransmits, error, ts_start (as above) |
 | dns | ts, iface, name, server, ms (NULL = failed) |
 | wifi | ts, ssid, bssid, signal_dbm, freq, tx_mbps |
 | devices | mac, ip, vendor, first/last seen |
 | dhcp | ts, iface, server, server_mac, offered_ip, router, dns, lease_s, ms, error ("no answer"). One row per offering server per check |
 | leases | ts, iface, server, ip, lease_s, expiry. First sight of a lease, then one row per renewal |
 | arp | ts, iface, target (gateway IP), ms (NULL = no reply), macs (comma list of repliers) |
-| meta | test_start, customer, job_id, cached `peer_ip:<peer>`, DHCP state (`dhcp_ever_answered`, `dhcp_last_server`, `dhcp_multi_seen`) |
+| meta | test_start, customer, job_id, cached `peer_ip:<peer>`, DHCP state (`dhcp_ever_answered`, `dhcp_last_server`, `dhcp_multi_seen`), `link_speed:<iface>`, `wifi_reset_at` (last time the pinger reset the Wi-Fi) |
+
+Columns added after the first release are listed in `ADDED_COLUMNS` in
+`common.py`; `connect()` adds any an older database lacks.
 
 ## Two-unit linking
 
@@ -142,6 +145,14 @@ while Tailscale is down.
 - Logo file (`logohorizontaltransparent.png`) still shows the deprecated
   tagline "Home Technology Services"; swap when an updated logo exists.
 
+- Stuck-Wi-Fi recovery (2026-12-07) is tested only offline: detection against
+  the 2026-12-07 home-run export (replay) and the simulator. The live reset
+  (`nmcli connection down/up`), the driver reload (`modprobe -r brcmfmac_wcc
+  brcmfmac`, from the 3rd try) and the probe recognising the drop as its own
+  need a bench test: e.g. block the router's replies on wlan0 only with
+  `iptables -A INPUT -i wlan0 -s <router> -j DROP` for 3 minutes.
+- Test windows recorded before 2026-12-07 have only a finish time; the report
+  estimates them as 70 s before to 5 s after it.
 - Report thresholds (loss > 1%, jitter > 30 ms) are looser than the runbook's
   Teams targets (< 0.1% loss, < 15 ms jitter per 15 s window). See
   `docs/reference/runbook-summary.md`.
@@ -182,3 +193,32 @@ while Tailscale is down.
   ISP's loss would otherwise have postponed it for no reason. On that data the
   check fired on about 6% of moments, almost all on the bad-line day. Chosen over
   a fixed longer interval so quiet networks keep full sampling.
+- 2026-12-07: The monitor's own tests are kept out of the results (findings
+  item 2). Tests now record `ts_start`; the report leaves pings inside any test
+  window out of loss, latency and jitter, using **both** units' windows (new
+  `/api/tests`, cached 5 min by the asking unit), since the satellite's backhaul
+  test runs across the gateway unit's cable and the gateway's speed test fills
+  the line both units use. Raw pings are kept, and the charts shade the windows.
+  Outages inside a window are listed as "not counted" unless they outlast it.
+  Replaying the 2026-12-04 test gives 0.67% loss to 1.1.1.1 (was 0.77%) and
+  0.03% to the router (was 0.13%), matching the hand analysis. Test interval
+  and iperf3 length were left alone (still Tony's call).
+- 2026-12-07: Stuck Wi-Fi (findings item 13). Rule: no router reply over Wi-Fi
+  for `wifi_stuck_s` (120 s) while the cable reaches the router. The cable
+  check is what makes it the monitor's fault rather than the customer's: the
+  same satellite was serving the cable fine. The pinger logs `wifi_stuck` /
+  `wifi_reset` / `wifi_recovered`, alerts once and resets with backoff (0, 2,
+  5, 15, 30, 60 min, then hourly; driver reload from try 3). The report applies
+  the same rule to the recorded pings as well as using the logged events, so
+  older data and replays are handled too. Wording says "most likely the
+  monitor", not "certainly": with nothing else measured on that satellite we
+  can't rule out its radio.
+- 2026-12-07: Slow cable in the report (item 1 finished): a note before the
+  findings, and speed/backhaul tiles marked "limited by monitor's link" when
+  either unit's cable was under 1000 Mb/s or half duplex at any time in the test
+  (live value, or a `link_speed_change` event). The backhaul "dips that low"
+  finding is skipped then, since the numbers say nothing about the mesh.
+- 2026-12-07: Tailscale access policy documented (item 12). Units are tagged
+  `tag:netmon` (tagged auth key, or tag in the admin console); grants for
+  admin → units on 80/22 and unit → unit on 80. No installer flag added: a
+  tagged auth key does the same with no extra step on the Pi.
