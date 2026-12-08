@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-08)
+
+Changes from the two home field tests, plus IPv6, SD card wear, the public release
+and a test suite. Highlights:
+- The monitor's own speed and backhaul tests, and its own stuck Wi-Fi, no longer
+  count against the customer's network; stuck Wi-Fi is detected and reset.
+- Heavy tests wait while the network looks busy; cable link speed is checked.
+- Lite IPv6 monitoring on the cable, and IPv6 loss on Wi-Fi.
+- Fewer SD card writes; the two units reach each other by Tailscale address.
+- MIT license, CONTRIBUTING, CI; unit tests, an install test and `ccmon-bench`.
+
+Updating a unit erases its current test data (see README "Updating to a new version").
+
 - `ccmon-bench --wifi-join`: joins the Wi-Fi first (password asked at the start)
   and waits until the monitor logs it, so the Wi-Fi tests run in the same pass.
 - Fix: `ccmon-bench` stopped at the first test with an nft syntax error (rules
