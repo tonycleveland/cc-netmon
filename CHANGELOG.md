@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Fix: `ccmon-bench` stopped at the first test with an nft syntax error (rules
+  were added without a chain). It now stops cleanly if nft refuses a rule, and
+  the GitHub check loads every fault rule (`ccmon-bench --check-rules`).
 - The bench test and the fixture capture are now installed on every unit as
   `ccmon-bench` and `ccmon-capture` (were `tools/` scripts that had to be copied
   over by hand). Run them with `sudo` over SSH.

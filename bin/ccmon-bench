@@ -14,6 +14,7 @@
 #   --wifi-join SSID      join SSID with ccmon-wifi (password asked here, checked never
 #                         to appear on any command line); replaces the saved Wi-Fi
 #   --writes MIN          measure SD card writes for MIN minutes (no faults meanwhile)
+#   --check-rules         only check that nft accepts every fault rule, then exit (CI)
 #
 # Faults are made with a temporary firewall table (inet ccmon_bench) that blocks only
 # pings, or with nmcli; SSH and Tailscale keep working over the cable. Everything is
@@ -21,13 +22,15 @@
 # test's data, and alerts go to the unit's phone topic: start a new test afterwards.
 set -uo pipefail
 DB=/var/lib/ccmon/ccmon.db
-YES=0; STUCK=0; DRIVER=0; UNPLUG=0; JOIN=""; WRITES=0
+YES=0; STUCK=0; DRIVER=0; UNPLUG=0; JOIN=""; WRITES=0; CHECK=0
 while [ $# -gt 0 ]; do case "$1" in
   --yes) YES=1; shift;; --stuck) STUCK=1; shift;; --driver-reload) STUCK=1; DRIVER=1; shift;;
   --unplug) UNPLUG=1; shift;; --wifi-join) JOIN="$2"; shift 2;; --writes) WRITES="$2"; shift 2;;
+  --check-rules) CHECK=1; YES=1; shift;;  # CI: add every fault rule once, then exit
   *) echo "unknown option $1"; exit 2;; esac; done
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 for s in ccmon-pinger ccmon-probe ccmon-web; do
+  [ $CHECK = 1 ] && break
   systemctl is-active --quiet "$s" || { echo "$s isn't running; install the unit first"; exit 1; }
 done
 command -v sqlite3 >/dev/null && command -v nft >/dev/null || { echo "needs sqlite3 and nft"; exit 1; }
@@ -55,7 +58,12 @@ trap 'exit 130' INT TERM
 nft add table inet ccmon_bench
 nft add chain inet ccmon_bench out '{ type filter hook output priority 0; }'
 nft add chain inet ccmon_bench in '{ type filter hook input priority 0; }'
-block() { nft add rule inet ccmon_bench "$@"; }
+# block RULE: add a fault rule (incoming if it starts with iifname, else outgoing).
+# Stops the whole test if nft refuses it, so a test never runs with nothing blocked.
+block() {
+  local chain=out; case "$1" in iifname*) chain=in;; esac
+  nft add rule inet ccmon_bench "$chain" "$1" || { echo "nft refused the test rule: $1"; exit 1; }
+}
 unblock() { nft flush chain inet ccmon_bench out; nft flush chain inet ccmon_bench in; }
 
 # wait_event KIND IFACE SINCE TIMEOUT: wait for a closed event; prints "start|end"
@@ -80,19 +88,34 @@ check() {
   fi
 }
 
-GW=$(ip -4 route show default dev eth0 | awk '/via/ {print $3; exit}')
-T4=$(conf ping targets); T6=$(conf ping targets6)
+if [ $CHECK = 1 ]; then  # sample values: the rules are only added and removed
+  GW=192.0.2.1; T4=1.1.1.1,8.8.8.8; T6=2606:4700:4700::1111,2001:4860:4860::8888
+else
+  GW=$(ip -4 route show default dev eth0 | awk '/via/ {print $3; exit}')
+  T4=$(conf ping targets); T6=$(conf ping targets6)
+fi
+# The faults. Only pings (and, for the Wi-Fi IPv6 test, router announcements) are
+# blocked, so SSH, Tailscale, DHCP and reconnects keep working.
+R_INET="oifname eth0 ip daddr { $T4 } icmp type echo-request drop"
+R_ROUTER="oifname eth0 ip daddr $GW icmp type echo-request drop"
+R_INET6="oifname eth0 ip6 daddr { $T6 } icmpv6 type echo-request drop"
+R_WIFI_RA="iifname wlan0 icmpv6 type nd-router-advert drop"
+R_WIFI_STUCK="oifname wlan0 icmp type echo-request drop"
+if [ $CHECK = 1 ]; then
+  for r in "$R_INET" "$R_ROUTER" "$R_INET6" "$R_WIFI_RA" "$R_WIFI_STUCK"; do block "$r"; done
+  nft list table inet ccmon_bench; echo "All fault rules accepted."; exit 0
+fi
 HAS6=$(ip -6 -o addr show dev eth0 scope global | grep -cv " fd")
 WIFI=0; nmcli -t -f NAME connection show --active | grep -qx ccmon-wifi && WIFI=1
 echo "Unit $(hostname), router $GW, IPv6 on cable: $([ "$HAS6" -gt 0 ] && echo yes || echo no), Wi-Fi: $([ $WIFI = 1 ] && echo joined || echo off)"
 
 step "Internet unreachable for 40 s (pings to ${T4} blocked on the cable)"
-T=$(date +%s); block oifname eth0 ip daddr "{ $T4 }" icmp type echo-request drop
+T=$(date +%s); block "$R_INET"
 sleep 40; unblock
 check "internet outage" internet_down eth0 "$T" 30 50 60
 
 step "Router unreachable for 30 s (pings to $GW blocked on the cable)"
-T=$(date +%s); block oifname eth0 ip daddr "$GW" icmp type echo-request drop
+T=$(date +%s); block "$R_ROUTER"
 sleep 30; unblock
 check "router outage" gateway_down eth0 "$T" 20 40 60
 if q "SELECT 1 FROM events WHERE kind='internet_down' AND iface='eth0' AND ts_start >= $T" | grep -q 1; then
@@ -103,7 +126,7 @@ fi
 
 step "IPv6-only outage for 40 s (pings to ${T6} blocked on the cable)"
 if [ "$HAS6" -gt 0 ]; then
-  T=$(date +%s); block oifname eth0 ip6 daddr "{ $T6 }" icmpv6 type echo-request drop
+  T=$(date +%s); block "$R_INET6"
   sleep 40; unblock
   check "IPv6 outage" ipv6_down eth0 "$T" 30 50 60
 else
@@ -129,7 +152,7 @@ fi
 step "Wi-Fi loses IPv6 while the cable keeps it (~90 s)"
 if [ $WIFI = 1 ] && [ "$HAS6" -gt 0 ] && ip -6 -o addr show dev wlan0 scope global | grep -qv " fd"; then
   T=$(date +%s)
-  block iifname wlan0 icmpv6 type nd-router-advert drop
+  block "$R_WIFI_RA"
   ip -6 addr flush dev wlan0 scope global
   sleep 90; unblock
   nmcli device reapply wlan0 >/dev/null 2>&1 || nmcli connection up ccmon-wifi >/dev/null
@@ -143,7 +166,7 @@ if [ $STUCK = 1 ]; then
   HOLD=270; [ $DRIVER = 1 ] && HOLD=570
   step "Monitor's own Wi-Fi stuck for $HOLD s (Wi-Fi pings blocked; it should reset itself)"
   if [ $WIFI = 1 ]; then
-    T=$(date +%s); block oifname wlan0 icmp type echo-request drop  # DHCP still works, so reconnects succeed
+    T=$(date +%s); block "$R_WIFI_STUCK"
     sleep $HOLD; unblock
     check "stuck Wi-Fi" wifi_stuck wlan0 "$T" 100 $((HOLD + 120)) 180
     N=$(q "SELECT COUNT(*) FROM events WHERE kind='wifi_reset' AND ts_start >= $T")

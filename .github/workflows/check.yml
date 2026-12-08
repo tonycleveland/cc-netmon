@@ -22,8 +22,10 @@ jobs:
         run: shellcheck -S warning bin/* install.sh tools/*.sh
       - name: Firewall rules parse
         run: |
-          sudo apt-get install -y -qq nftables >/dev/null
+          sudo apt-get install -y -qq nftables sqlite3 >/dev/null
           sudo nft -c -f etc/firewall.nft
+      - name: Bench test's fault rules load (ccmon-bench --check-rules)
+        run: sudo bash bin/ccmon-bench --check-rules
 
   install:
     runs-on: ubuntu-latest
