@@ -4,8 +4,7 @@
 # probe, nmcli/iw, Wi-Fi resets, IPv6, the two-unit link). Run at home on an installed
 # unit, before taking a new version on a job (about 15 minutes):
 #
-#   scp tools/bench_test.sh cc-netmon-1:
-#   ssh cc-netmon-1 sudo bash bench_test.sh --yes [options]
+#   ssh cc-netmon-1 sudo ccmon-bench --yes [options]      (installed by install.sh)
 #
 # Options:
 #   --yes                 don't ask first

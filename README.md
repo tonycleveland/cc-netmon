@@ -32,7 +32,7 @@ points at the cause.
   reader and event rule (`tests/`), a simulated two-unit job, and a full install
   (twice) in a Debian container. Two multi-day field runs on real hardware are
   replayed by `tools/replay_export.py` against known results, and
-  `tools/bench_test.sh` breaks things on purpose on a real Pi before a release.
+  `ccmon-bench` (`bin/ccmon-bench`) breaks things on purpose on a real Pi before a release.
   The field test write-up is in `docs/findings-2026-12-04-home-test.md`.
 - **Metadata only.** Timing, outages, address checks and a device list. It never
   captures traffic contents, and the dashboard is reachable only over Tailscale.
@@ -455,8 +455,9 @@ contents of any traffic. Data is erased when the device is collected."
 `tools/` helpers: `simulate.py` (fake two-unit job, regression check),
 `replay_export.py` (replay real "raw data" exports from a job; keep them in
 `.sim/exports/`, which git ignores), `package.sh` (builds the bundle),
-`test_install.sh` (install test in a container), `bench_test.sh` (fault tests on a
-real Pi) and `capture_fixtures.sh` / `scrub_capture.py` (real command output for the tests).
+`test_install.sh` (install test in a container) and `scrub_capture.py` (real command
+output for the tests, saved on a Pi with `ccmon-capture`). On the Pi, `ccmon-bench`
+breaks things on purpose to check the monitor before a release.
 Settings live in `/etc/ccmon/ccmon.conf` on the Pi. Data lives in
 `/var/lib/ccmon/ccmon.db` (about 40 MB/day with Wi-Fi on).
 

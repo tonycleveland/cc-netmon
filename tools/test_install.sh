@@ -9,7 +9,7 @@
 # stand-ins that log what they were asked to do. Everything else is the real thing:
 # apt packages, the ccmon user, files, permissions, sudoers, config, the database, and
 # the dashboard answering on port 80. What this can't cover (services starting at
-# boot, Tailscale login, nft rules loaded in a kernel) is in tools/bench_test.sh.
+# boot, Tailscale login, nft rules loaded in a kernel) is in ccmon-bench (bin/ccmon-bench).
 set -euo pipefail
 LOG=/tmp/stubs.log
 fail() { echo "FAIL: $*"; echo "--- stand-in log:"; cat "$LOG" 2>/dev/null; exit 1; }
@@ -52,7 +52,7 @@ grep -q "127.0.1.1	cc-netmon-2" /etc/hosts || fail "/etc/hosts not updated"
 [ "$(conf alerts ntfy_topic)" = test-topic-123 ] || fail "alert topic not set"
 id ccmon >/dev/null || fail "no ccmon user"
 [ -f /opt/ccmon/ccmon/web.py ] && [ -f /opt/ccmon/VERSION ] || fail "app not copied"
-for b in ccmon-reset ccmon-wifi ccmon-status ccmon-report; do
+for b in ccmon-reset ccmon-wifi ccmon-status ccmon-report ccmon-bench ccmon-capture; do
   [ -x "/usr/local/bin/$b" ] || fail "$b not installed"
 done
 [ "$(stat -c %a /etc/sudoers.d/ccmon)" = 440 ] || fail "sudoers file mode"

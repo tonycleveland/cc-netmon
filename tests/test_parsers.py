@@ -1,5 +1,5 @@
 """Readers for command output. The samples in tests/fixtures/ follow each tool's real
-format on Raspberry Pi OS (Trixie); tools/capture_fixtures.sh saves real ones from a Pi
+format on Raspberry Pi OS (Trixie); ccmon-capture (bin/) saves real ones from a Pi
 into tests/fixtures/pi/, and test_captured_pi_output checks those parse too. If a tool
 update changes its output, these fail here instead of a job quietly recording nothing."""
 import glob
@@ -208,7 +208,7 @@ PARSERS = {  # captured file name prefix -> check that it reads as something sen
 CAPTURED = sorted(glob.glob(os.path.join(FIXTURES, "pi", "*")))
 
 
-@pytest.mark.skipif(not CAPTURED, reason="no real Pi output saved yet (tools/capture_fixtures.sh)")
+@pytest.mark.skipif(not CAPTURED, reason="no real Pi output saved yet (ccmon-capture on a Pi)")
 @pytest.mark.parametrize("path", CAPTURED, ids=os.path.basename)
 def test_captured_pi_output(path):
     name = os.path.basename(path)

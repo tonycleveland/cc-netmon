@@ -1,4 +1,4 @@
-"""Scrub a capture from tools/capture_fixtures.sh into tests/fixtures/pi/.
+"""Scrub a capture from ccmon-capture (bin/ccmon-capture) into tests/fixtures/pi/.
 
     python tools/scrub_capture.py .sim/ccmon-capture-cc-netmon-1-20261208-1200.tgz
 

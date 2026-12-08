@@ -1,11 +1,14 @@
 # Changelog
 
 ## Unreleased
+- The bench test and the fixture capture are now installed on every unit as
+  `ccmon-bench` and `ccmon-capture` (were `tools/` scripts that had to be copied
+  over by hand). Run them with `sudo` over SSH.
 - Tests: a pytest suite (`tests/`, ~150 tests, no Pi needed) for every
   command-output reader, the probe's and pinger's event rules, heavy-test timing,
   DHCP packets and the web app; an install test (`install.sh` twice in a Debian
-  Trixie container); `tools/bench_test.sh`, which breaks things on purpose on a
-  real Pi and checks the events; and `tools/capture_fixtures.sh` +
+  Trixie container); `ccmon-bench` (`bin/ccmon-bench`), which breaks things on purpose on a
+  real Pi and checks the events; and `ccmon-capture` +
   `scrub_capture.py` to add real, scrubbed command output as test data. All but
   the bench test run on every push.
 - To make that testable, command running and output reading are now separate

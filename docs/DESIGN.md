@@ -134,7 +134,7 @@ Tailscale access and the two-unit combined view. Both raw exports replay with
 `tools/replay_export.py --check` (see `docs/findings-2026-12-04-home-test.md`).
 
 **Not yet verified on hardware** (unit tests, simulator or replay only). Most of
-these are now steps in `tools/bench_test.sh`; run it on a unit to close them:
+these are now steps in `ccmon-bench` (`bin/ccmon-bench`); run it on a unit to close them:
 
 - Stuck-Wi-Fi recovery (2026-12-07): detection is checked against the 12-07
   export, but the live reset (`nmcli connection down/up`), the driver reload
@@ -297,8 +297,8 @@ these are now steps in `tools/bench_test.sh`; run it on a unit to close them:
   stand-ins, checking that an update keeps hostname, role, peers, topic and the
   Tailscale login. For this, the sudoers rule moved to `etc/sudoers-ccmon` and is
   checked under a name sudo ignores before it goes live, and `/etc/hosts` is
-  rewritten in place (Docker mounts it). (4) `tools/bench_test.sh` on a real Pi:
+  rewritten in place (Docker mounts it). (4) `ccmon-bench` (`bin/ccmon-bench`) on a real Pi:
   faults made with a temporary nft table that blocks only pings (SSH and
   Tailscale keep working), plus nmcli for the Wi-Fi. Sample command output in
-  `tests/fixtures/` is made up in the real formats; `capture_fixtures.sh` +
+  `tests/fixtures/` is made up in the real formats; `ccmon-capture` +
   `scrub_capture.py` add real, scrubbed output from a Pi.

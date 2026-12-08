@@ -1,8 +1,7 @@
 #!/bin/bash
 # Save real command output from a Pi, so the parser tests check the real formats.
 #
-#   scp tools/capture_fixtures.sh cc-netmon-1:
-#   ssh cc-netmon-1 sudo bash capture_fixtures.sh [--with-speed]
+#   ssh cc-netmon-1 sudo ccmon-capture [--with-speed]      (installed by install.sh)
 #   scp cc-netmon-1:ccmon-capture-*.tgz .sim/
 #   python tools/scrub_capture.py .sim/ccmon-capture-<...>.tgz
 #
