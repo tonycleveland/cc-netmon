@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- `ccmon-bench --wifi-join`: joins the Wi-Fi first (password asked at the start)
+  and waits until the monitor logs it, so the Wi-Fi tests run in the same pass.
 - Fix: `ccmon-bench` stopped at the first test with an nft syntax error (rules
   were added without a chain). It now stops cleanly if nft refuses a rule, and
   the GitHub check loads every fault rule (`ccmon-bench --check-rules`).

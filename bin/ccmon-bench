@@ -11,8 +11,9 @@
 #   --stuck               also test the stuck-Wi-Fi reset (adds ~6 min; --driver-reload ~11 min)
 #   --driver-reload       let the stuck test run until the 3rd reset (driver reload)
 #   --unplug              ask you to unplug and replug the network cable
-#   --wifi-join SSID      join SSID with ccmon-wifi (password asked here, checked never
-#                         to appear on any command line); replaces the saved Wi-Fi
+#   --wifi-join SSID      first join SSID with ccmon-wifi (password asked at the start,
+#                         checked never to appear on any command line), so the Wi-Fi
+#                         tests can run; replaces the saved Wi-Fi
 #   --writes MIN          measure SD card writes for MIN minutes (no faults meanwhile)
 #   --check-rules         only check that nft accepts every fault rule, then exit (CI)
 #
@@ -38,6 +39,8 @@ if [ $YES = 0 ]; then
   echo "This makes outages on purpose: they're logged in the current test and alerted to"
   read -rp "the phone topic. Start a new test afterwards. Go ahead? [y/N] " a; [ "$a" = y ] || exit 1
 fi
+# ask now, so everything after this runs without you
+[ -n "$JOIN" ] && { read -rsp "Password for $JOIN (blank if open): " PW; echo; }
 
 PASSN=0; FAILN=0; SKIPN=0; RESULTS=()
 pass() { PASSN=$((PASSN + 1)); RESULTS+=("PASS  $*"); echo "  PASS  $*"; }
@@ -105,6 +108,35 @@ if [ $CHECK = 1 ]; then
   for r in "$R_INET" "$R_ROUTER" "$R_INET6" "$R_WIFI_RA" "$R_WIFI_STUCK"; do block "$r"; done
   nft list table inet ccmon_bench; echo "All fault rules accepted."; exit 0
 fi
+if [ -n "$JOIN" ]; then
+  step "Join Wi-Fi '$JOIN' with ccmon-wifi (password must never be on a command line)"
+  ( for _ in $(seq 600); do ps -eo args= ; sleep 0.1; done ) > /tmp/bench-ps.txt 2>/dev/null &
+  WATCH=$!
+  printf '%s\n' "$PW" | ccmon-wifi --stdin -- "$JOIN"; RC=$?
+  kill $WATCH 2>/dev/null; wait $WATCH 2>/dev/null
+  if [ -n "$PW" ] && grep -qF -- "$PW" /tmp/bench-ps.txt; then fail "password seen on a command line"
+  else pass "password never on a command line"; fi
+  rm -f /tmp/bench-ps.txt
+  [ $RC = 0 ] && pass "joined $JOIN" || fail "ccmon-wifi exit $RC"
+  F=$(nmcli -t -f NAME,FILENAME connection show | awk -F: '$1 == "ccmon-wifi" {print $2; exit}')
+  if [ -n "$PW" ] && [ -f "$F" ]; then
+    [ "$(grep -c '^psk=' "$F")" = 1 ] && pass "password saved once in the profile" || fail "profile psk lines: $(grep -c '^psk=' "$F")"
+    [ "$(stat -c %a "$F")" = 600 ] && pass "profile file is root-only" || fail "profile mode $(stat -c %a "$F")"
+  fi
+  unset PW
+  # wait until the monitor logs the Wi-Fi: the pinger picks it up within 30 s and
+  # writes every 10 s; give IPv6 a moment to arrive on it too
+  for _ in $(seq 60); do
+    q "SELECT 1 FROM pings WHERE iface='wlan0' AND target='gateway' AND rtt_ms IS NOT NULL AND ts > $(date +%s) - 15 LIMIT 1" | grep -q 1 && break
+    sleep 2
+  done
+  if q "SELECT 1 FROM pings WHERE iface='wlan0' AND rtt_ms IS NOT NULL LIMIT 1" | grep -q 1; then
+    pass "monitor is logging the Wi-Fi"; sleep 20
+  else
+    fail "monitor isn't logging the Wi-Fi 2 minutes after joining"
+  fi
+fi
+
 HAS6=$(ip -6 -o addr show dev eth0 scope global | grep -cv " fd")
 WIFI=0; nmcli -t -f NAME connection show --active | grep -qx ccmon-wifi && WIFI=1
 echo "Unit $(hostname), router $GW, IPv6 on cable: $([ "$HAS6" -gt 0 ] && echo yes || echo no), Wi-Fi: $([ $WIFI = 1 ] && echo joined || echo off)"
@@ -207,25 +239,6 @@ if [ $UNPLUG = 1 ]; then
   T=$(date +%s)
   read -rp "Unplug the network cable now, wait 20 s, plug it back in, then press Enter. " _
   check "cable unplugged" link_down eth0 "$T" 5 600 60
-fi
-
-if [ -n "$JOIN" ]; then
-  step "Join Wi-Fi '$JOIN' with ccmon-wifi (password must never be on a command line)"
-  read -rsp "Password for $JOIN: " PW; echo
-  ( for _ in $(seq 600); do ps -eo args= ; sleep 0.1; done ) > /tmp/bench-ps.txt 2>/dev/null &
-  WATCH=$!
-  printf '%s\n' "$PW" | ccmon-wifi --stdin -- "$JOIN"; RC=$?
-  kill $WATCH 2>/dev/null; wait $WATCH 2>/dev/null
-  if [ -n "$PW" ] && grep -qF -- "$PW" /tmp/bench-ps.txt; then fail "password seen on a command line"
-  else pass "password never on a command line"; fi
-  rm -f /tmp/bench-ps.txt
-  [ $RC = 0 ] && pass "joined $JOIN" || fail "ccmon-wifi exit $RC"
-  F=$(nmcli -t -f NAME,FILENAME connection show | awk -F: '$1 == "ccmon-wifi" {print $2; exit}')
-  if [ -n "$PW" ] && [ -f "$F" ]; then
-    [ "$(grep -c '^psk=' "$F")" = 1 ] && pass "password saved once in the profile" || fail "profile psk lines: $(grep -c '^psk=' "$F")"
-    [ "$(stat -c %a "$F")" = 600 ] && pass "profile file is root-only" || fail "profile mode $(stat -c %a "$F")"
-  fi
-  unset PW
 fi
 
 if [ "$WRITES" -gt 0 ]; then
