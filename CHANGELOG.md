@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- IPv6 on Wi-Fi: the dashboard's Wi-Fi panel shows its IPv6 range, and a new
+  event and alert, "Wi-Fi lost its IPv6 addresses", fire when Wi-Fi loses IPv6
+  for about a minute while the cable keeps it (mesh Wi-Fi dropping the
+  router's IPv6 announcements). Report: Wi-Fi status in the IPv6 tile and a
+  Wi-Fi finding. No IPv6 pings over Wi-Fi. **Needs a check on a Pi.**
+- Fix: the two units could fail to reach each other (combined view: "Couldn't
+  reach the other unit ... timed out"). The router answered the other unit's
+  name with its home-network address, where the firewall blocks the dashboard.
+  Peers are now reached by the Tailscale address that Tailscale itself reports.
+  **Needs a check on the Pis.**
 - `ccmon-wifi` no longer puts the Wi-Fi password on a command line (where any
   process could read it): it writes it into NetworkManager's root-only profile
   file from stdin and reloads it. **Needs a join test on a Pi.**

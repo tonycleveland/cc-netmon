@@ -93,6 +93,7 @@ Each unit has a **role**, set on the setup page (or `--role` in the installer):
 |---|---|---|
 | 1-second pings to router + internet | Yes | Yes. Losing the router from here = backhaul drop |
 | IPv6 pings and address range (cable) | Yes | Yes |
+| IPv6 address range on Wi-Fi (no pings) | If Wi-Fi is on | If Wi-Fi is on |
 | Wi-Fi vantage point | Optional | Optional |
 | Link, IP, gateway, Wi-Fi state | Yes | Yes |
 | Internet speed test | Every 2 h | Off. It would run across the backhaul and just duplicate the gateway unit's result |
@@ -278,6 +279,7 @@ outage the Pi can't send anything.
 | **Monitor's Wi-Fi stuck, resetting it** | The Pi's own Wi-Fi shows connected but passes no traffic while its cable works. The monitor's fault, not the customer's. It resets itself; that time is left out of the report. If it says the signal is very strong, move the Pi a few feet from the access point. |
 | **Internet over IPv6 down** | The internet stopped answering over IPv6 while IPv4 kept working. Calls (Teams, Zoom) use IPv6 first, so they can drop while web pages load. Router IPv6 settings or the ISP's IPv6 service. |
 | **Network lost its IPv6 addresses** | The network had IPv6 and it went away for 30 s or more while IPv4 worked. Usually the router not renewing IPv6 from the ISP, often after a modem restart. |
+| **Wi-Fi lost its IPv6 addresses** | The monitor's Wi-Fi lost IPv6 for a minute or more while the cable kept it. Points to the mesh Wi-Fi not passing on the router's IPv6 announcements, so devices on Wi-Fi fall back to IPv4 and calls on IPv6 drop. |
 | **Cable connected at only 10 (or 100) Mb/s** | The monitor's own cable or the port it's in is faulty or old. Speed and backhaul results are capped by it, not by the internet. Swap the cable or port; the dashboard's Network panel shows the speed. |
 
 Outages shorter than `min_outage_seconds` (10 s by default) are logged but
@@ -416,8 +418,10 @@ Command-line equivalents (over `ssh cc-netmon-1`, or `cc-netmon-2`): `sudo ccmon
   battery (~$5) clips onto the board and fixes this.
 - **Speed tests use real bandwidth** and could disturb a live call. Every
   2 hours is the default. Lower it only if speed is the complaint.
-- **IPv6 is checked on the cable only, and only if the network has it.** A home
+- **IPv6 is pinged on the cable only, and only if the network has it.** A home
   without IPv6 shows "Not in use" in the report; that's fine, not a problem.
+  The Wi-Fi's IPv6 address is watched too (no pings), to catch Wi-Fi losing
+  IPv6 while the cable keeps it.
   IPv6 outages are listed and get their own finding, but don't count against
   the connection's "% up" (IPv4 kept working) and aren't in the whole-home view.
 - **Some routers ignore the DHCP check.** If no server answers from the start of a

@@ -19,7 +19,8 @@ plus, on the gateway unit, one DHCP check that found two address servers, a 10 M
 cable (speed and backhaul marked "limited by monitor's link"), a short internet drop
 inside its own speed test (listed, not counted), 40 min of stuck Wi-Fi (left out) and
 IPv6 in use with one 5-minute IPv6-only outage and one address-range change. The
-satellite unit's network shows as not using IPv6.
+satellite unit's network shows as not using IPv6. The gateway unit's Wi-Fi
+loses its IPv6 once while the cable keeps it.
 """
 import argparse
 import importlib
@@ -69,6 +70,8 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
     # IPv6: in use at the gateway unit (one IPv6-only outage), not on the satellite's network
     v6 = [(start + a, start + b) for a, b, k, i in events if k == "ipv6_down"]
     common.meta_set(con, "ipv6:eth0", "2601:47:4000:ab::/64" if role == "gateway" else "")
+    if wifi:  # the Wi-Fi has it too, but lost it once (see wifi_ipv6_lost below)
+        common.meta_set(con, "ipv6:wlan0", "2601:47:4000:ab::/64")
     if role == "gateway":
         con.executemany("INSERT INTO pings VALUES(?,?,?,?)",
                         [(t, "eth0", "2606:4700:4700::1111",
@@ -147,7 +150,8 @@ def main():
                (TW, TW + 2400, "wifi_stuck", "wlan0"), (TW + 125, TW + 125, "wifi_reset", "wlan0"),
                (TW + 1260, TW + 1260, "wifi_reset", "wlan0"),
                (TV, TV + 300, "ipv6_down", "eth0"),
-               (TV + 4000, TV + 4000, "ipv6_prefix_change", "eth0")],
+               (TV + 4000, TV + 4000, "ipv6_prefix_change", "eth0"),
+               (TV + 6000, TV + 6120, "wifi_ipv6_lost", "wlan0")],   # Wi-Fi only: mesh
               wifi=True)
     sat = seed("satellite", "satellite", 8101, 8102,
                [(T1 + 1, T1 + 97, "internet_down", "eth0"), (T2, T2 + 42, "gateway_down", "eth0"),
@@ -190,7 +194,8 @@ def main():
                      "own Wi-Fi stopped passing traffic 1 time(s), 40m 0s in total",
                      "We reset it 2 time(s)",
                      "stopped working over IPv6 while the older connection type (IPv4) kept "
-                     "working (total 5m 0s", "changed the home&#39;s IPv6 address range 1 time(s)"):
+                     "working (total 5m 0s", "changed the home&#39;s IPv6 address range 1 time(s)",
+                     "Wi-Fi lost its IPv6 addresses 1 time(s) (total 2m 0s)", "Wi-Fi: lost it 1×"):
             found = want in rep
             print(f"gateway report has '{want}': {found}")
             ok &= found
@@ -207,6 +212,9 @@ def main():
                        bool(s["backhaul"] and s["backhaul"]["limited"])))
         checks.append(("gateway unit: IPv6 in use, outage not counted against the cable",
                        bool(g["ipv6"] and g["ipv6"]["in_use"] and g["ipv6"]["down"] == 1)))
+        net = json.loads(urllib.request.urlopen("http://127.0.0.1:8101/api/network").read())
+        checks.append(("gateway unit: dashboard shows the Wi-Fi's IPv6 range",
+                       any(i["iface"] == "wlan0" and i["ipv6"] for i in net["ifaces"])))
         checks.append(("satellite: IPv6 shown as not in use, no IPv6 findings",
                        bool(s["ipv6"] and not s["ipv6"]["in_use"]
                             and not any("IPv6" in t for _, t in s["findings"]))))

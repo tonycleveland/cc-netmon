@@ -155,8 +155,7 @@ def api_network():
         wifi = con.execute("SELECT ts, ssid, bssid, signal_dbm, freq_mhz, tx_mbps FROM wifi "
                            "ORDER BY ts DESC LIMIT 1").fetchone() if iface.startswith("wl") else None
         speed, duplex = link_speed(con, iface)
-        ip6 = None if iface.startswith("wl") else (
-            iface_ipv6(iface) or csv_list(meta_get(con, f"ipv6:{iface}", "") or ""))
+        ip6 = iface_ipv6(iface) or csv_list(meta_get(con, f"ipv6:{iface}", "") or "")
         out.append({
             "iface": iface, "ip": ip, "prefix": prefix, "dns": dns, "ipv6": ip6,
             "link_speed": speed, "duplex": duplex,
@@ -328,7 +327,7 @@ def tag_events(events, tests, stuck):
     or being reset."""
     for e in events:
         e.setdefault("during", None)
-        if e["kind"] in ("dhcp_renew_late", "dhcp_lease_lost") and any(
+        if e["kind"] in ("dhcp_renew_late", "dhcp_lease_lost", "wifi_ipv6_lost") and any(
                 a <= e["ts_start"] <= b for a, b in stuck.get(e["iface"], [])):
             e["during"] = "monitor's Wi-Fi stuck"  # a stuck link can't renew its address
         if e["kind"] not in OUTAGE_KINDS + V6_KINDS:
@@ -515,7 +514,21 @@ def ipv6_summary(con, events, per_iface, iface="eth0"):
             "longest": max([e["dur"] for e in down] or [0]),
             "lost": len(lost), "lost_s": sum(e["dur"] for e in lost),
             "changes": len(pick("ipv6_prefix_change")),
-            "loss": min(v6) if v6 else None, "v4_loss": min(v4) if v4 else None}
+            "loss": min(v6) if v6 else None, "v4_loss": min(v4) if v4 else None,
+            "wifi": wifi_ipv6_summary(con, events, per_iface)}
+
+
+def wifi_ipv6_summary(con, events, per_iface):
+    """IPv6 on the monitor's Wi-Fi: in use or not, and how often it went missing while the
+    cable kept it. None without Wi-Fi, or for data from before Wi-Fi IPv6 was tracked."""
+    wl = next((i for i in per_iface if i.startswith("wl")), None)
+    checked = meta_get(con, f"ipv6:{wl}") if wl else None
+    if checked is None:
+        return None
+    lost = counted([e for e in events if e["kind"] == "wifi_ipv6_lost" and e["iface"] == wl])
+    last = meta_get(con, f"ipv6_last:{wl}", "") or ""
+    return {"iface": wl, "in_use": bool(checked or last or lost),
+            "lost": len(lost), "lost_s": sum(e["dur"] for e in lost)}
 
 
 def ipv6_findings(v6):
@@ -537,6 +550,13 @@ def ipv6_findings(v6):
                          f"(total {fmt_dur(v6['lost_s'])}). Devices fall back to IPv4, and calls "
                          "that were using IPv6 drop. This usually means the router didn't renew "
                          "IPv6 from the internet provider, often after a modem restart."))
+    w = v6.get("wifi")
+    if w and w["lost"]:
+        f.append(("wifi", f"Our monitor's Wi-Fi lost its IPv6 addresses {w['lost']} time(s) "
+                          f"(total {fmt_dur(w['lost_s'])}) while the wired connection kept them. "
+                          "Phones and laptops on Wi-Fi then fall back to IPv4, and calls that "
+                          "were using IPv6 drop. That points to the mesh Wi-Fi not passing on "
+                          "the router's IPv6 setup messages, not to the internet provider."))
     if v6["changes"]:
         f.append(("isp", f"Your internet provider changed the home's IPv6 address range "
                          f"{v6['changes']} time(s). Calls and other connections open at that "

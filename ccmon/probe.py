@@ -66,8 +66,7 @@ def read_state(iface):
     _, out, _ = run(["nmcli", "-g", "IP4.DNS", "device", "show", iface])
     dns = ",".join(sorted(x for x in out.replace("|", "\n").split() if x))
     st = {"link": carrier, "ip": ip, "gw": gw, "gw_mac": gw_mac, "dns": dns}
-    if not iface.startswith("wl"):
-        st["ip6"] = ",".join(iface_ipv6(iface))
+    st["ip6"] = ",".join(iface_ipv6(iface))
     if iface.startswith("wl"):
         _, out, _ = run(["iw", "dev", iface, "link"])
         g = lambda rx: (re.search(rx, out) or [None, None])[1]
@@ -144,42 +143,59 @@ def check_link_speed(iface):
 
 
 V6_LOST_CHECKS = 3   # IPv6 missing this many checks in a row (~30 s) = lost, not just slow
+V6_LOST_CHECKS_WIFI = 6  # Wi-Fi gets longer: after a reconnect or roam it takes a moment
 v6_missing = {}      # iface -> (first check it was missing, checks in a row)
 
 
 def check_ipv6(iface, st):
-    """Watch the network's IPv6 address range on the cable. Logs it going missing
-    (ipv6_lost, open until it's back) and changing (ipv6_prefix_change). Stays quiet
-    on networks that never had IPv6: that's just "not in use"."""
+    """Watch the network's IPv6 address range. On the cable: logs it going missing
+    (ipv6_lost, open until it's back) and changing (ipv6_prefix_change). On Wi-Fi: logs
+    it going missing while the cable still has it (wifi_ipv6_lost): the mesh Wi-Fi not
+    passing on the router's IPv6 announcements, a Wi-Fi problem, not the ISP's. Range
+    changes are logged from the cable only. Stays quiet on networks that never had
+    IPv6: that's just "not in use"."""
     now, cur = time.time(), st["ip6"]
+    wl = iface.startswith("wl")
+    kind = "wifi_ipv6_lost" if wl else "ipv6_lost"
     if meta_get(con, f"ipv6:{iface}") != cur:
         meta_set(con, f"ipv6:{iface}", cur)  # the report's "in use" and current range
     if not connected(iface, st) or not st["ip"]:
         v6_missing.pop(iface, None)
         return  # the cable or IPv4 is down: that's reported elsewhere
     last = meta_get(con, f"ipv6_last:{iface}", "")
-    row = con.execute("SELECT id, ts_start FROM events WHERE kind='ipv6_lost' AND iface=? AND "
-                      "ts_end=0 ORDER BY id DESC LIMIT 1", (iface,)).fetchone()
+    row = con.execute("SELECT id, ts_start FROM events WHERE kind=? AND iface=? AND "
+                      "ts_end=0 ORDER BY id DESC LIMIT 1", (kind, iface)).fetchone()
     if not cur:
         if not last or row:
             return
+        if wl and not any(meta_get(con, f"ipv6:{i}") for i in active_interfaces(conf)
+                          if not i.startswith("wl")):
+            v6_missing.pop(iface, None)
+            return  # the cable has none either: that's the cable's ipv6_lost, not Wi-Fi's
         first, n = v6_missing.get(iface, (now, 0))
         v6_missing[iface] = (first, n + 1)
-        if n + 1 >= V6_LOST_CHECKS:
+        if n + 1 >= (V6_LOST_CHECKS_WIFI if wl else V6_LOST_CHECKS):
             con.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
-                        (first, 0, "ipv6_lost", iface, f"had {last}"))
+                        (first, 0, kind, iface, f"had {last}"))
             con.commit()
-            alerter.send("Network lost its IPv6 addresses",
-                         f"The monitor's wired connection had IPv6 ({last}) and lost it at "
-                         f"{fmt_ts(first)}, while IPv4 still works. Teams, Zoom and most devices "
-                         "use IPv6 first, so calls that were on it drop. Usually the router "
-                         "didn't renew IPv6 from the ISP, often after a modem restart.")
+            if wl:
+                alerter.send("Wi-Fi lost its IPv6 addresses",
+                             f"The monitor's Wi-Fi had IPv6 ({last}) and lost it at "
+                             f"{fmt_ts(first)}, while the wired connection kept it. Points to the "
+                             "mesh Wi-Fi not passing on the router's IPv6 announcements. Devices "
+                             "on Wi-Fi fall back to IPv4, and calls that were on IPv6 drop.")
+            else:
+                alerter.send("Network lost its IPv6 addresses",
+                             f"The monitor's wired connection had IPv6 ({last}) and lost it at "
+                             f"{fmt_ts(first)}, while IPv4 still works. Teams, Zoom and most "
+                             "devices use IPv6 first, so calls that were on it drop. Usually the router "
+                             "didn't renew IPv6 from the ISP, often after a modem restart.")
         return
     v6_missing.pop(iface, None)
     if row:
         con.execute("UPDATE events SET ts_end=? WHERE id=?", (now, row[0]))
         con.commit()
-    if last and cur != last:
+    if last and cur != last and not wl:
         event("ipv6_prefix_change", iface, f"{last} -> {cur}")
     if cur != last:
         meta_set(con, f"ipv6_last:{iface}", cur)
@@ -191,7 +207,7 @@ def check_state():
         st = read_state(iface)
         if not iface.startswith("wl"):
             check_link_speed(iface)
-            check_ipv6(iface, st)
+        check_ipv6(iface, st)
         old = prev.get(iface)
         prev[iface] = st
         wl = iface.startswith("wl")

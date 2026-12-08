@@ -100,6 +100,7 @@ EVENT_LABELS = {
     "ipv6_down": "Internet unreachable over IPv6 (IPv4 still working)",
     "ipv6_lost": "Network lost its IPv6 addresses",
     "ipv6_prefix_change": "Network's IPv6 address range changed",
+    "wifi_ipv6_lost": "Wi-Fi lost its IPv6 addresses (the cable kept them)",
     "note": "Note",
 }
 
@@ -491,9 +492,33 @@ def jitter(rtts):
     return sum(abs(b - a) for a, b in zip(vals, vals[1:])) / (len(vals) - 1)
 
 
+_peer_addrs = {}  # peer name -> (looked up at, Tailscale IP)
+PEER_ADDR_TTL = 600
+
+
+def peer_addr(peer):
+    """The peer's Tailscale address, looked up from Tailscale itself rather than DNS.
+    Many routers answer for device hostnames (cc-netmon-1 -> its LAN address), and if
+    that answer wins, requests go over the LAN, where the firewall drops port 80.
+    Keeps the last good answer; falls back to the name if Tailscale can't say."""
+    host, sep, port = peer.rpartition(":") if peer.count(":") == 1 else (peer, "", "")
+    try:
+        ipaddress.ip_address(host)
+        return peer  # already an address (simulation uses 127.0.0.1:port)
+    except ValueError:
+        pass
+    hit = _peer_addrs.get(host)
+    if not hit or time.time() - hit[0] > PEER_ADDR_TTL:
+        rc, out, _ = run(["tailscale", "ip", "-4", host], timeout=5)
+        ip = out.split()[0] if rc == 0 and out.split() else None
+        if ip:
+            hit = _peer_addrs[host] = (time.time(), ip)
+    return f"{hit[1]}{sep}{port}" if hit else peer
+
+
 def fetch_peer(peer, path, timeout=6):
-    """GET JSON from another ccmon unit over Tailscale (MagicDNS name or 100.x IP)."""
-    url = f"http://{peer}{path}"
+    """GET JSON from another ccmon unit over Tailscale (by its Tailscale address)."""
+    url = f"http://{peer_addr(peer)}{path}"
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return json.loads(r.read().decode())
 

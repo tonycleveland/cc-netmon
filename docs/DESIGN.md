@@ -105,7 +105,8 @@ Columns added after the first release are listed in `ADDED_COLUMNS` in
 
 ## Two-unit linking
 
-`[general] peers = cc-netmon-2` (Tailscale MagicDNS name). Each unit exposes
+`[general] peers = cc-netmon-2` (Tailscale machine name; reached by its
+Tailscale address via `tailscale ip -4`, not DNS). Each unit exposes
 `/api/info` and `/api/outages?since=`. The report fetches the peer live at
 render time (no copy is stored), clusters overlapping eth0 outages (5 s slack)
 from both units, and classifies each incident:
@@ -143,7 +144,9 @@ Tailscale access and the two-unit combined view. Both raw exports replay with
 - IPv6 monitoring (2026-12-08): `ping -6 -I eth0` on Trixie, NetworkManager
   picking up the router's IPv6 range, and a forced IPv6 outage (e.g.
   `ip6tables -A INPUT -i eth0 -s 2606:4700:4700::1111 -j DROP` for a minute)
-  giving one `ipv6_down` and an alert.
+  giving one `ipv6_down` and an alert. Wi-Fi IPv6 (`wifi_ipv6_lost`): that
+  NetworkManager gives wlan0 the router's IPv6 range, and that a roam between
+  mesh nodes doesn't trip it (6 checks, about a minute).
 - SD-card write batching (2026-12-08): the actual reduction in writes.
 - `ccmon-wifi` saving the password through the profile file (2026-12-08):
   join a WPA2 and a WPA3 network, with a password containing `\` and one
@@ -256,3 +259,22 @@ Tailscale access and the two-unit combined view. Both raw exports replay with
   privacy): `ipv6_lost` (open until back) after 3 checks in a row without one,
   and `ipv6_prefix_change`. The busy-network check ignores IPv6 targets, so
   broken IPv6 can't postpone speed tests for 12 h.
+- 2026-12-08: Peers are reached by their Tailscale address, looked up with
+  `tailscale ip -4 <name>`, not by DNS. Seen at home: the satellite's DNS was
+  the router only, and the router answers for device hostnames
+  (`cc-netmon-1` -> its LAN address), so the satellite's requests went over
+  the LAN and the firewall dropped them (port 80 is Tailscale-only). The
+  combined view failed one way only. Many customer routers (eero included)
+  answer for hostnames too, so MagicDNS can't be relied on. The address is
+  kept for 10 min; if Tailscale can't answer, the name is used as before.
+- 2026-12-08: IPv6 on Wi-Fi, watched but not pinged. Devices get IPv6 from the
+  router's announcements, which go to every device at once; mesh Wi-Fi is
+  known to drop those while the cable gets them, so a laptop can lose IPv6
+  (and calls on it) while the cable looks fine. The probe now reads wlan0's
+  IPv6 range too: the dashboard shows it, and `wifi_ipv6_lost` (open until
+  back) is logged when Wi-Fi has had IPv6 and goes 6 checks (~1 min, longer
+  than the cable's 3 so a roam doesn't trip it) without it while the cable
+  still has it. If the cable lost it too, only the cable's `ipv6_lost` is
+  logged. Range changes are logged from the cable only. Not counted while the
+  monitor's own Wi-Fi was stuck. Still no IPv6 pings over Wi-Fi: outages are
+  the router's or ISP's, which the cable already shows.
