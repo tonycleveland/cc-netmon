@@ -19,6 +19,7 @@ echo "==> Base packages a Raspberry Pi OS image already has"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq sudo procps systemd iproute2 >/dev/null
+printf '127.0.1.1\traspberrypi\n' >> /etc/hosts   # a fresh Pi image has this line
 
 echo "==> Stand-ins for systemd, Tailscale, hostname and Pi tools"
 mkdir -p /usr/local/sbin
