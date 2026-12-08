@@ -1,5 +1,6 @@
 """Shared helpers for the Connected Craftsman network monitor (ccmon)."""
 import configparser
+import ipaddress
 import json
 import os
 import re
@@ -21,7 +22,8 @@ DEFAULTS = {
     "general": {"customer": "Unassigned", "job_id": "", "site": "",
                 "interfaces": "eth0,wlan0", "wifi_connection": "ccmon-wifi",
                 "role": "gateway", "peers": ""},
-    "ping": {"targets": "1.1.1.1,8.8.8.8", "outage_seconds": "3", "wifi_stuck_s": "120"},
+    "ping": {"targets": "1.1.1.1,8.8.8.8", "outage_seconds": "3", "wifi_stuck_s": "120",
+             "targets6": "2606:4700:4700::1111,2001:4860:4860::8888"},
     "probe": {"state_interval_s": "10", "dns_names": "microsoft.com,google.com",
               "dns_interval_s": "auto", "speedtest_interval_min": "auto",
               "lan_scan_interval_min": "auto", "backhaul_interval_min": "auto",
@@ -92,6 +94,9 @@ EVENT_LABELS = {
     "wifi_stuck": "Monitor's own Wi-Fi stopped passing traffic",
     "wifi_reset": "Monitor reset its own Wi-Fi",
     "wifi_recovered": "Monitor's own Wi-Fi working again",
+    "ipv6_down": "Internet unreachable over IPv6 (IPv4 still working)",
+    "ipv6_lost": "Network lost its IPv6 addresses",
+    "ipv6_prefix_change": "Network's IPv6 address range changed",
     "note": "Note",
 }
 
@@ -198,6 +203,27 @@ def iface_gateway(iface):
     rc, out, _ = run(["ip", "-4", "route", "show", "default", "dev", iface])
     m = re.search(r"via (\d+\.\d+\.\d+\.\d+)", out)
     return m.group(1) if m else None
+
+
+def iface_ipv6(iface):
+    """This unit's public IPv6 address ranges on `iface`, e.g. ['2601:47:4000:ab::/64'].
+    Empty when the network doesn't hand out IPv6 (or not yet). Ranges, not addresses:
+    devices rotate their own IPv6 address daily for privacy, the range stays put.
+    Private (fd00::) and link-local addresses don't reach the internet, so they don't count."""
+    _, out, _ = run(["ip", "-6", "-o", "addr", "show", "dev", iface, "scope", "global"])
+    nets = set()
+    for addr, plen in re.findall(r"inet6 ([0-9a-f:]+)/(\d+)", out):
+        try:
+            ip = ipaddress.ip_interface(f"{addr}/{plen}")
+        except ValueError:
+            continue
+        if ip.ip.is_global:
+            nets.add(str(ip.network))
+    return sorted(nets)
+
+
+def is_v6(target):
+    return ":" in (target or "")
 
 
 FULL_SPEED_MBPS = 1000  # the Pi 5's port; anything less means a cable or port problem
@@ -349,8 +375,8 @@ def network_busy(con, iface="eth0", now=None, targets=None):
     t0, tb = now - BUSY_WINDOW_S, now - BUSY_WINDOW_S - BUSY_BASELINE_S
     for (target,) in con.execute("SELECT DISTINCT target FROM pings WHERE iface=? AND ts>=? "
                                  "AND ts<=?", (iface, t0, now)).fetchall():
-        if targets and target not in targets:
-            continue
+        if (targets and target not in targets) or is_v6(target):
+            continue  # IPv6 can be broken for hours on its own: that isn't "busy"
         rows = [r[0] for r in con.execute("SELECT rtt_ms FROM pings WHERE iface=? AND target=? "
                                           "AND ts>=? AND ts<=?", (iface, target, t0, now))]
         lost = sum(1 for r in rows if r is None)

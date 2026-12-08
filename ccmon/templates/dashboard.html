@@ -122,6 +122,7 @@ async function network(){
       ${kv('Router',i.router?mono(i.router):'<span class="down">none</span>')}
       ${kv('Router hardware',i.router_macs.length?hw(i.router_macs)+(i.router_macs.length>1?' <span class="pill bad">'+i.router_macs.length+' devices answering</span>':''):'')}
       ${kv('Router check (ARP)',arp)}
+      ${i.ipv6?kv('IPv6',i.ipv6.length?i.ipv6.map(mono).join('<br>')+'<span class="sub">address range from the internet provider</span>':'<span class="muted">not in use on this network</span>'):''}
       ${kv('DNS servers',i.dns.map(mono).join('<br>'))}
       ${kv('Address lease (DHCP)',lease)}
       ${w?kv('Wi-Fi network',esc(w.ssid))+kv('Access point',mono(w.bssid)+` <span class="muted">${band(w.freq_mhz)}</span>`)+kv('Signal',`${w.signal_dbm!=null?Math.round(w.signal_dbm):'?'} dBm<span class="sub">measured ${ago(w.ts)}</span>`):''}

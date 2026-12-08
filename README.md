@@ -11,7 +11,8 @@ over Tailscale. No router changes needed.
 | Every | What |
 |---|---|
 | 1 s | Ping gateway, 1.1.1.1, 8.8.8.8 on the cable (eth0), and on Wi-Fi (wlan0) once Wi-Fi is set up |
-| 10 s | Link up/down, cable link speed (should be 1 Gb/s), IP, gateway IP and MAC, DNS servers, Wi-Fi access point and signal |
+| 1 s | IPv6: ping Cloudflare and Google over IPv6 on the cable, only while the network has IPv6 (`targets6`; blank = off) |
+| 10 s | Link up/down, cable link speed (should be 1 Gb/s), IP, gateway IP and MAC, DNS servers, IPv6 address range, Wi-Fi access point and signal |
 | 10 s | Router ARP check: who answers for the router's address (catches two devices claiming it, and tells "router frozen" from "router off") |
 | 30 s | The monitor's own address lease (DHCP): renewals, overdue renewals, lost address. Reads it from the Pi; no network traffic |
 | 60 s | DNS lookup time (microsoft.com, google.com) |
@@ -55,6 +56,7 @@ Each unit has a **role**, set on the setup page (or `--role` in the installer):
 | Test | Gateway (wired to the main router) | Satellite (wired to a mesh satellite) |
 |---|---|---|
 | 1-second pings to router + internet | Yes | Yes. Losing the router from here = backhaul drop |
+| IPv6 pings and address range (cable) | Yes | Yes |
 | Wi-Fi vantage point | Optional | Optional |
 | Link, IP, gateway, Wi-Fi state | Yes | Yes |
 | Internet speed test | Every 2 h | Off. It would run across the backhaul and just duplicate the gateway unit's result |
@@ -236,6 +238,8 @@ outage the Pi can't send anything.
 | **Monitor lost its network address** | The Pi's DHCP lease went away while still connected. Other devices are likely affected too. |
 | **Two devices claim to be the router** | More than one device answered ARP for the router's address. |
 | **Monitor's Wi-Fi stuck, resetting it** | The Pi's own Wi-Fi shows connected but passes no traffic while its cable works. The monitor's fault, not the customer's. It resets itself; that time is left out of the report. If it says the signal is very strong, move the Pi a few feet from the access point. |
+| **Internet over IPv6 down** | The internet stopped answering over IPv6 while IPv4 kept working. Calls (Teams, Zoom) use IPv6 first, so they can drop while web pages load. Router IPv6 settings or the ISP's IPv6 service. |
+| **Network lost its IPv6 addresses** | The network had IPv6 and it went away for 30 s or more while IPv4 worked. Usually the router not renewing IPv6 from the ISP, often after a modem restart. |
 | **Cable connected at only 10 (or 100) Mb/s** | The monitor's own cable or the port it's in is faulty or old. Speed and backhaul results are capped by it, not by the internet. Swap the cable or port; the dashboard's Network panel shows the speed. |
 
 Outages shorter than `min_outage_seconds` (10 s by default) are logged but
@@ -374,6 +378,10 @@ Command-line equivalents (over `ssh cc-netmon-1`, or `cc-netmon-2`): `sudo ccmon
   battery (~$5) clips onto the board and fixes this.
 - **Speed tests use real bandwidth** and could disturb a live call. Every
   2 hours is the default. Lower it only if speed is the complaint.
+- **IPv6 is checked on the cable only, and only if the network has it.** A home
+  without IPv6 shows "Not in use" in the report; that's fine, not a problem.
+  IPv6 outages are listed and get their own finding, but don't count against
+  the connection's "% up" (IPv4 kept working) and aren't in the whole-home view.
 - **Some routers ignore the DHCP check.** If no server answers from the start of a
   test, the unit logs a note and never alerts on it.
 - **It sees only its own port.** It can't see Wi-Fi problems at other spots

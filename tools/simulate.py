@@ -17,7 +17,9 @@ Expected result of the seeded scenario (the regression test for diagnosis logic)
     1x main router     - both units lose the router (a reboot: ARP silent too)
 plus, on the gateway unit, one DHCP check that found two address servers, a 10 Mb/s
 cable (speed and backhaul marked "limited by monitor's link"), a short internet drop
-inside its own speed test (listed, not counted) and 40 min of stuck Wi-Fi (left out).
+inside its own speed test (listed, not counted), 40 min of stuck Wi-Fi (left out) and
+IPv6 in use with one 5-minute IPv6-only outage and one address-range change. The
+satellite unit's network shows as not using IPv6.
 """
 import argparse
 import importlib
@@ -64,6 +66,14 @@ def seed(name, role, peer_port, port, events, backhaul=False, wifi=False):
             for t in range(int(start), int(now), 10) for i in ifaces
             for tg, b in (("gateway", base), ("1.1.1.1", 15), ("8.8.8.8", 17))]
     con.executemany("INSERT INTO pings VALUES(?,?,?,?)", rows)
+    # IPv6: in use at the gateway unit (one IPv6-only outage), not on the satellite's network
+    v6 = [(start + a, start + b) for a, b, k, i in events if k == "ipv6_down"]
+    common.meta_set(con, "ipv6:eth0", "2601:47:4000:ab::/64" if role == "gateway" else "")
+    if role == "gateway":
+        con.executemany("INSERT INTO pings VALUES(?,?,?,?)",
+                        [(t, "eth0", "2606:4700:4700::1111",
+                          None if any(a <= t <= b for a, b in v6) else 14 + random.expovariate(.4))
+                         for t in range(int(start), int(now), 10)])
     con.executemany("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,'')",
                     [(start + a, start + b, k, i) for a, b, k, i in events])
     for k in range(12):
@@ -129,12 +139,15 @@ def main():
     T1, T2, T3 = 10000, 40000, 70000
     TS = 5 * 7200 + 900 - 20  # inside the gateway unit's 6th speed test (ends at +900)
     TW = 50000                # the gateway unit's own Wi-Fi gets stuck for 40 min
+    TV = 60000                # IPv6-only outage at the gateway unit, IPv4 fine
     gw = seed("gateway", "gateway", 8102, 8101,
               [(T1, T1 + 95, "internet_down", "eth0"), (T3, T3 + 180, "gateway_down", "eth0"),
                (TS, TS + 12, "internet_down", "eth0"),         # during its own speed test
                (TW + 3, TW + 1200, "gateway_down", "wlan0"),   # caused by the stuck Wi-Fi
                (TW, TW + 2400, "wifi_stuck", "wlan0"), (TW + 125, TW + 125, "wifi_reset", "wlan0"),
-               (TW + 1260, TW + 1260, "wifi_reset", "wlan0")],
+               (TW + 1260, TW + 1260, "wifi_reset", "wlan0"),
+               (TV, TV + 300, "ipv6_down", "eth0"),
+               (TV + 4000, TV + 4000, "ipv6_prefix_change", "eth0")],
               wifi=True)
     sat = seed("satellite", "satellite", 8101, 8102,
                [(T1 + 1, T1 + 97, "internet_down", "eth0"), (T2, T2 + 42, "gateway_down", "eth0"),
@@ -173,7 +186,9 @@ def main():
                      "cable connected at only 10 Mbps", "limited by monitor's link",
                      "Not counted: during our monitor&#39;s own speed test",
                      "own Wi-Fi stopped passing traffic 1 time(s), 40m 0s in total",
-                     "We reset it 2 time(s)"):
+                     "We reset it 2 time(s)",
+                     "stopped working over IPv6 while the older connection type (IPv4) kept "
+                     "working (total 5m 0s", "changed the home&#39;s IPv6 address range 1 time(s)"):
             found = want in rep
             print(f"gateway report has '{want}': {found}")
             ok &= found
@@ -188,6 +203,11 @@ def main():
         s = json.loads(urllib.request.urlopen("http://127.0.0.1:8102/api/report").read())
         checks.append(("satellite: backhaul marked limited (router unit's cable is 10 Mb/s)",
                        bool(s["backhaul"] and s["backhaul"]["limited"])))
+        checks.append(("gateway unit: IPv6 in use, outage not counted against the cable",
+                       bool(g["ipv6"] and g["ipv6"]["in_use"] and g["ipv6"]["down"] == 1)))
+        checks.append(("satellite: IPv6 shown as not in use, no IPv6 findings",
+                       bool(s["ipv6"] and not s["ipv6"]["in_use"]
+                            and not any("IPv6" in t for _, t in s["findings"]))))
         for desc, passed in checks:
             print(f"{desc}: {passed}")
             ok &= passed

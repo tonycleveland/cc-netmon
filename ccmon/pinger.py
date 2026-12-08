@@ -1,4 +1,5 @@
 """1-second ping logger per interface (gateway + internet targets) with outage events.
+On the cable it also pings internet targets over IPv6, while the network has IPv6.
 
 One `ping` process per (interface, target). Outage state is derived from
 "seconds since last good reply", so a crashed ping, a dead link and lost
@@ -12,8 +13,8 @@ import threading
 import time
 
 from common import (Alerter, active_interfaces, arp_state, connect, csv_list, fmt_dur,
-                    fmt_span, fmt_ts, iface_gateway, iface_label, iface_ready, load_conf,
-                    meta_set, role, run)
+                    fmt_span, fmt_ts, iface_gateway, iface_ipv6, iface_label, iface_ready,
+                    load_conf, meta_set, role, run)
 
 REPLY = re.compile(r"^\[(\d+\.\d+)\].*icmp_seq=(\d+).*time=([\d.]+) ms")
 NOANSWER = re.compile(r"^\[(\d+\.\d+)\] no answer yet for icmp_seq=(\d+)")
@@ -22,6 +23,7 @@ conf = load_conf()
 OUTAGE_S = float(conf["ping"]["outage_seconds"])
 MIN_ALERT_S = float(conf["alerts"]["min_outage_seconds"])
 INET_TARGETS = csv_list(conf["ping"]["targets"])
+INET6_TARGETS = csv_list(conf["ping"]["targets6"])
 WIFI_STUCK_S = float(conf["ping"]["wifi_stuck_s"])
 alerter = Alerter(conf)
 UNIT_ROLE = role(conf)
@@ -40,6 +42,12 @@ def outage_alert(kind, iface, ts_start, ts_end, db=None):
     """Title + self-explanatory body for an outage that just ended."""
     dur, where = fmt_dur(ts_end - ts_start), iface_label(iface)
     wifi = not iface.startswith("eth")
+    if kind == "ipv6_down":
+        return (f"Internet over IPv6 down, {dur}",
+                f"The internet couldn't be reached over IPv6 for {dur} on the {where}, while "
+                f"IPv4 kept working.\n{fmt_span(ts_start, ts_end)}.\nTeams, Zoom and most "
+                "phones and laptops use IPv6 first, so calls can freeze or drop while web pages "
+                "still load. Points to the router's IPv6 settings or the ISP's IPv6 service.")
     if kind == "internet_down":
         title = f"Internet outage, {dur}"
         what = f"The internet was down for {dur} on the {where}."
@@ -66,7 +74,9 @@ def outage_alert(kind, iface, ts_start, ts_end, db=None):
     return title, f"{what}\n{fmt_span(ts_start, ts_end)}.\n{why}"
 
 buf, buf_lock = [], threading.Lock()
-last_ok = {}          # (iface, role) -> ts of last good reply; role = "gateway" | "internet"
+last_ok = {}          # (iface, role) -> ts of last good reply; "gateway" | "internet" | "internet6"
+v6_since = {}         # iface -> when it got a public IPv6 address (absent: no IPv6 there)
+v4_bad = {}           # iface -> last time the router or IPv4 internet was down there
 started = {}          # iface -> start ts (grace period)
 # Wi-Fi only: is it associated with an address? While it isn't, pings are not
 # recorded and no router/internet outages are raised: that's "Wi-Fi not
@@ -88,10 +98,18 @@ def record(ts, iface, target, rtt, role):
             last_ok[key] = max(last_ok.get(key, 0), ts)
 
 
-def ping_worker(iface, target_name):
-    """target_name is an IP or the literal 'gateway' (resolved each restart)."""
-    role = "gateway" if target_name == "gateway" else "internet"
+def ping_worker(iface, target_name, v6=False):
+    """target_name is an IP or the literal 'gateway' (resolved each restart). With v6, an
+    IPv6 internet target: pinged only while the interface has a public IPv6 address, so a
+    home without IPv6 records nothing rather than endless "lost" rows."""
+    role = "internet6" if v6 else "gateway" if target_name == "gateway" else "internet"
     while True:
+        if v6 and not iface_ipv6(iface):
+            v6_since.pop(iface, None)
+            time.sleep(30)
+            continue
+        if v6:
+            v6_since.setdefault(iface, time.time())
         target = iface_gateway(iface) if role == "gateway" else target_name
         if not target:
             record(time.time(), iface, "gateway", None, role)
@@ -99,9 +117,12 @@ def ping_worker(iface, target_name):
             continue
         label = "gateway" if role == "gateway" else target
         proc = subprocess.Popen(
-            ["ping", "-n", "-D", "-O", "-i", "1", "-W", "1", "-I", iface, target],
+            ["ping"] + (["-6"] if v6 else []) +
+            ["-n", "-D", "-O", "-i", "1", "-W", "1", "-I", iface, target],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-        t_restart = time.time() + 300 if role == "gateway" else None
+        recheck = 300 if role == "gateway" else 60 if v6 else None
+        t_restart = time.time() + recheck if recheck else None
+        gone = False
         for line in proc.stdout:
             m = REPLY.match(line)
             if m:
@@ -112,14 +133,20 @@ def ping_worker(iface, target_name):
                     record(float(m.group(1)), iface, label, None, role)
                 elif "unreachable" in line.lower():
                     record(time.time(), iface, label, None, role)
-            # re-check the gateway IP every 5 minutes (DHCP may hand out a new one)
+            # re-check the gateway IP every 5 minutes (DHCP may hand out a new one), and
+            # IPv6 every minute (stop if the network stops handing out IPv6)
             if t_restart and time.time() > t_restart:
-                if iface_gateway(iface) != target:
+                if v6 and not iface_ipv6(iface):
+                    gone = True
                     proc.kill()
                     break
-                t_restart = time.time() + 300
+                if role == "gateway" and iface_gateway(iface) != target:
+                    proc.kill()
+                    break
+                t_restart = time.time() + recheck
         proc.wait()
-        record(time.time(), iface, label, None, role)
+        if not gone:
+            record(time.time(), iface, label, None, role)
         time.sleep(1)
 
 
@@ -270,14 +297,25 @@ def outage_watcher():
             gw_age = now - last_ok.get((iface, "gateway"), t0)
             in_age = now - last_ok.get((iface, "internet"), t0)
             gw_down = gw_age > OUTAGE_S and not no_link
+            in_down = (in_age > OUTAGE_S) and not gw_down and not no_link
+            # IPv6-only outage = router and IPv4 internet answer, IPv6 internet doesn't.
+            # Only while the network has IPv6 (grace period after it appears).
+            # Counted from when IPv4 was last fine too, so a whole-internet outage that
+            # IPv6 recovers from a moment later isn't logged again as an IPv6 outage.
+            if gw_down or in_down or no_link:
+                v4_bad[iface] = now
+            t6 = v6_since.get(iface)
+            v6_from = max(last_ok.get((iface, "internet6"), 0), t6 or 0, v4_bad.get(iface, 0))
+            v6_down = bool(t6) and now - t6 >= 15 and now - v6_from > OUTAGE_S
             # internet-only outage = gateway answers but no internet target does
-            states = {"gateway_down": gw_down,
-                      "internet_down": (in_age > OUTAGE_S) and not gw_down and not no_link}
+            states = {"gateway_down": gw_down, "internet_down": in_down, "ipv6_down": v6_down}
             for kind, down in states.items():
                 key = (iface, kind)
                 if down and key not in open_ev:
-                    role = "gateway" if kind == "gateway_down" else "internet"
-                    ts_start = last_ok.get((iface, role), t0) + 1
+                    role = {"gateway_down": "gateway", "internet_down": "internet",
+                            "ipv6_down": "internet6"}[kind]
+                    ts_start = (v6_from if role == "internet6"
+                                else last_ok.get((iface, role), t0)) + 1
                     cur = con.execute(
                         "INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
                         (ts_start, None, kind, iface, ""))
@@ -295,14 +333,16 @@ def outage_watcher():
                                                or stuck_last.get(iface, 0) >= ts_start)
                     if dur >= MIN_ALERT_S and not no_link and not ours:
                         title, body = outage_alert(kind, iface, ts_start, now, db=con)
-                        alerter.send(title, body, priority="high", tags="rotating_light")
+                        alerter.send(title, body, priority="default" if kind == "ipv6_down"
+                                     else "high", tags="rotating_light")
 
 
 def main():
     # close any events left open by a crash or power loss
     con = connect()
     con.execute("UPDATE events SET ts_end=ts_start, detail='monitor restarted during event' "
-                "WHERE ts_end IS NULL AND kind IN ('internet_down','gateway_down','wifi_stuck')")
+                "WHERE ts_end IS NULL AND kind IN ('internet_down','gateway_down','ipv6_down',"
+                "'wifi_stuck')")
     con.commit()
     threading.Thread(target=flusher, daemon=True).start()
     threading.Thread(target=outage_watcher, daemon=True).start()
@@ -315,6 +355,10 @@ def main():
             started[iface] = time.time()
             for t in ["gateway"] + INET_TARGETS:
                 threading.Thread(target=ping_worker, args=(iface, t), daemon=True).start()
+            if not is_wifi(iface):  # IPv6 problems are the router's or ISP's: the cable is enough
+                for t in INET6_TARGETS:
+                    threading.Thread(target=ping_worker, args=(iface, t, True),
+                                     daemon=True).start()
             print(f"monitoring {iface}", file=sys.stderr, flush=True)
         time.sleep(30)  # picks up wlan0 once Wi-Fi is configured
 

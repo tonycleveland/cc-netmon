@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- **IPv6 is now checked (lite).** On the cable, while the network has IPv6, each
+  unit pings Cloudflare and Google over IPv6 every second (`targets6` in
+  `[ping]`; blank turns it off). New events: **Internet unreachable over IPv6
+  (IPv4 still working)**, **Network lost its IPv6 addresses** and **Network's
+  IPv6 address range changed**, with alerts for the first two. The report gets
+  an IPv6 tile ("In use" / "Not in use"), IPv6 rows in the quality table,
+  IPv6 outages in the outage log and plain-language findings; IPv6 outages
+  don't lower "% up" and aren't in the whole-home view. The dashboard's Network
+  panel and `ccmon-status` show the IPv6 range. Homes without IPv6 record
+  nothing extra. About 13 MB/day more data when IPv6 is in use. No new job
+  steps. Checked in the simulator only: **IPv6 pinging needs a bench test on a
+  Pi** (and a network with IPv6).
 - **The monitor's own tests no longer count against the network.** Speed and
   backhaul tests now record their start time. The report leaves pings during
   any test, from either unit, out of its loss, latency and jitter figures, and

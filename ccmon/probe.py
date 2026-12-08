@@ -10,7 +10,8 @@ import time
 
 import dhcp
 from common import (Alerter, active_interfaces, connect, csv_list, fetch_peer, fmt_dur,
-                    fmt_span, fmt_ts, iface_gateway, iface_ipv4, iface_label, iface_link_speed,
+                    fmt_span, fmt_ts, iface_gateway, iface_ipv4, iface_ipv6, iface_label,
+                    iface_link_speed,
                     link_is_slow, load_conf, meta_get, meta_set, network_busy, probe_setting, run)
 
 conf = load_conf()
@@ -65,6 +66,8 @@ def read_state(iface):
     _, out, _ = run(["nmcli", "-g", "IP4.DNS", "device", "show", iface])
     dns = ",".join(sorted(x for x in out.replace("|", "\n").split() if x))
     st = {"link": carrier, "ip": ip, "gw": gw, "gw_mac": gw_mac, "dns": dns}
+    if not iface.startswith("wl"):
+        st["ip6"] = ",".join(iface_ipv6(iface))
     if iface.startswith("wl"):
         _, out, _ = run(["iw", "dev", iface, "link"])
         g = lambda rx: (re.search(rx, out) or [None, None])[1]
@@ -140,12 +143,55 @@ def check_link_speed(iface):
                      "different cable or port.", priority="high")
 
 
+V6_LOST_CHECKS = 3   # IPv6 missing this many checks in a row (~30 s) = lost, not just slow
+v6_missing = {}      # iface -> (first check it was missing, checks in a row)
+
+
+def check_ipv6(iface, st):
+    """Watch the network's IPv6 address range on the cable. Logs it going missing
+    (ipv6_lost, open until it's back) and changing (ipv6_prefix_change). Stays quiet
+    on networks that never had IPv6: that's just "not in use"."""
+    now, cur = time.time(), st["ip6"]
+    if meta_get(con, f"ipv6:{iface}") != cur:
+        meta_set(con, f"ipv6:{iface}", cur)  # the report's "in use" and current range
+    if not connected(iface, st) or not st["ip"]:
+        v6_missing.pop(iface, None)
+        return  # the cable or IPv4 is down: that's reported elsewhere
+    last = meta_get(con, f"ipv6_last:{iface}", "")
+    row = con.execute("SELECT id, ts_start FROM events WHERE kind='ipv6_lost' AND iface=? AND "
+                      "ts_end=0 ORDER BY id DESC LIMIT 1", (iface,)).fetchone()
+    if not cur:
+        if not last or row:
+            return
+        first, n = v6_missing.get(iface, (now, 0))
+        v6_missing[iface] = (first, n + 1)
+        if n + 1 >= V6_LOST_CHECKS:
+            con.execute("INSERT INTO events(ts_start,ts_end,kind,iface,detail) VALUES(?,?,?,?,?)",
+                        (first, 0, "ipv6_lost", iface, f"had {last}"))
+            con.commit()
+            alerter.send("Network lost its IPv6 addresses",
+                         f"The monitor's wired connection had IPv6 ({last}) and lost it at "
+                         f"{fmt_ts(first)}, while IPv4 still works. Teams, Zoom and most devices "
+                         "use IPv6 first, so calls that were on it drop. Usually the router "
+                         "didn't renew IPv6 from the ISP, often after a modem restart.")
+        return
+    v6_missing.pop(iface, None)
+    if row:
+        con.execute("UPDATE events SET ts_end=? WHERE id=?", (now, row[0]))
+        con.commit()
+    if last and cur != last:
+        event("ipv6_prefix_change", iface, f"{last} -> {cur}")
+    if cur != last:
+        meta_set(con, f"ipv6_last:{iface}", cur)
+
+
 def check_state():
     now = time.time()
     for iface in active_interfaces(conf):
         st = read_state(iface)
         if not iface.startswith("wl"):
             check_link_speed(iface)
+            check_ipv6(iface, st)
         old = prev.get(iface)
         prev[iface] = st
         wl = iface.startswith("wl")

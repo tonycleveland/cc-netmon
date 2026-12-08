@@ -88,7 +88,7 @@ Requirements as agreed with the owner (2026-11-29):
 
 | table | contents |
 |---|---|
-| pings | ts, iface, target (`gateway` / IP), rtt_ms (NULL = lost). ~40 MB/day with Wi-Fi on |
+| pings | ts, iface, target (`gateway` / IPv4 / IPv6 address), rtt_ms (NULL = lost). ~40 MB/day with Wi-Fi on, ~13 MB/day more with IPv6 |
 | events | id, ts_start, ts_end, kind, iface, detail |
 | speedtests | ts (finished), iface, down/up Mbps, ping, jitter, server, error, ts_start (added 2026-12-07; NULL in older data) |
 | backhaul | ts (finished), peer, peer_ip, to/from peer Mbps, retransmits, error, ts_start (as above) |
@@ -98,7 +98,7 @@ Requirements as agreed with the owner (2026-11-29):
 | dhcp | ts, iface, server, server_mac, offered_ip, router, dns, lease_s, ms, error ("no answer"). One row per offering server per check |
 | leases | ts, iface, server, ip, lease_s, expiry. First sight of a lease, then one row per renewal |
 | arp | ts, iface, target (gateway IP), ms (NULL = no reply), macs (comma list of repliers) |
-| meta | test_start, customer, job_id, cached `peer_ip:<peer>`, DHCP state (`dhcp_ever_answered`, `dhcp_last_server`, `dhcp_multi_seen`), `link_speed:<iface>`, `wifi_reset_at` (last time the pinger reset the Wi-Fi) |
+| meta | test_start, customer, job_id, cached `peer_ip:<peer>`, DHCP state (`dhcp_ever_answered`, `dhcp_last_server`, `dhcp_multi_seen`), `link_speed:<iface>`, `wifi_reset_at` (last time the pinger reset the Wi-Fi), `ipv6:<iface>` (current public IPv6 ranges, blank = none; absent = data from before the IPv6 check), `ipv6_last:<iface>` (last ranges seen) |
 
 Columns added after the first release are listed in `ADDED_COLUMNS` in
 `common.py`; `connect()` adds any an older database lacks.
@@ -151,6 +151,11 @@ while Tailscale is down.
   brcmfmac`, from the 3rd try) and the probe recognising the drop as its own
   need a bench test: e.g. block the router's replies on wlan0 only with
   `iptables -A INPUT -i wlan0 -s <router> -j DROP` for 3 minutes.
+- IPv6 monitoring (2026-12-08) is tested only offline: the simulator, and the
+  address parsing against sample `ip -6` output. Bench test needed: `ping -6 -I
+  eth0` on Trixie, that NetworkManager picks up the eero's IPv6 range, and a
+  forced IPv6 outage (e.g. `ip6tables -A INPUT -i eth0 -s 2606:4700:4700::1111
+  -j DROP` for a minute) gives one `ipv6_down` and an alert.
 - Test windows recorded before 2026-12-07 have only a finish time; the report
   estimates them as 70 s before to 5 s after it.
 - Report thresholds (loss > 1%, jitter > 30 ms) are looser than the runbook's
@@ -222,3 +227,17 @@ while Tailscale is down.
   `tag:netmon` (tagged auth key, or tag in the admin console); grants for
   admin → units on 80/22 and unit → unit on 80. No installer flag added: a
   tagged auth key does the same with no extra step on the Pi.
+- 2026-12-08: Lite IPv6 monitoring (findings item 15). Why: Comcast and Verizon
+  Fios hand out IPv6 and eero supports it, and Teams/Zoom prefer IPv6 when a home
+  has it, so IPv6 can break calls while every IPv4 check looks clean. Kept lite:
+  cable only (IPv6 faults are the router's or ISP's, so Wi-Fi adds nothing but
+  data), two targets (`targets6`: Cloudflare, Google), pinged only while eth0
+  has a public IPv6 address, so a home without IPv6 records nothing and shows
+  "Not in use". New `ipv6_down` = router and IPv4 internet answer, IPv6
+  internet doesn't, timed from when IPv4 was last fine so a whole-internet
+  outage isn't logged twice. Listed in the outage log and its own finding, not
+  in `OUTAGE_KINDS`: it doesn't lower "% up" and stays out of the combined view.
+  The probe tracks the public /64 ranges (not addresses, which rotate for
+  privacy): `ipv6_lost` (open until back) after 3 checks in a row without one,
+  and `ipv6_prefix_change`. The busy-network check ignores IPv6 targets, so
+  broken IPv6 can't postpone speed tests for 12 h.

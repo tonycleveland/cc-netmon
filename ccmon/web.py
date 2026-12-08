@@ -13,7 +13,8 @@ from flask import Flask, Response, jsonify, redirect, render_template, request
 from common import now as clock
 from common import (EVENT_LABELS, ROLES, Windows, active_interfaces, app_version, arp_state,
                     connect, csv_list, dumps, fetch_peer, fmt_dur, fmt_ts, iface_gateway,
-                    iface_ipv4, iface_link_speed, iface_ready, jitter, link_is_slow, load_conf,
+                    iface_ipv4, iface_ipv6, iface_link_speed, iface_ready, is_v6, jitter,
+                    link_is_slow, load_conf,
                     merge_windows, meta_get, role, run, test_windows, unit_name,
                     wifi_stuck_periods)
 
@@ -28,6 +29,9 @@ app.jinja_env.globals.update(fmt_ts=fmt_ts, fmt_dur=fmt_dur, labels=EVENT_LABELS
 def inject_role():
     return {"role": role(load_conf()), "version": app_version()}
 OUTAGE_KINDS = ("internet_down", "gateway_down", "link_down")
+# IPv6-only outage: listed in the outage log and its own finding, but not counted as the
+# connection being down (IPv4 kept working) and not part of the combined view.
+V6_KINDS = ("ipv6_down",)
 
 
 def db():
@@ -151,8 +155,10 @@ def api_network():
         wifi = con.execute("SELECT ts, ssid, bssid, signal_dbm, freq_mhz, tx_mbps FROM wifi "
                            "ORDER BY ts DESC LIMIT 1").fetchone() if iface.startswith("wl") else None
         speed, duplex = link_speed(con, iface)
+        ip6 = None if iface.startswith("wl") else (
+            iface_ipv6(iface) or csv_list(meta_get(con, f"ipv6:{iface}", "") or ""))
         out.append({
-            "iface": iface, "ip": ip, "prefix": prefix, "dns": dns,
+            "iface": iface, "ip": ip, "prefix": prefix, "dns": dns, "ipv6": ip6,
             "link_speed": speed, "duplex": duplex,
             "router": gw, "router_macs": [{"mac": m, "vendor": vendor(m)} for m in macs],
             "router_arp": dict(arp) if arp else None,
@@ -325,7 +331,7 @@ def tag_events(events, tests, stuck):
         if e["kind"] in ("dhcp_renew_late", "dhcp_lease_lost") and any(
                 a <= e["ts_start"] <= b for a, b in stuck.get(e["iface"], [])):
             e["during"] = "monitor's Wi-Fi stuck"  # a stuck link can't renew its address
-        if e["kind"] not in OUTAGE_KINDS:
+        if e["kind"] not in OUTAGE_KINDS + V6_KINDS:
             continue
         w = tests.covers(e["ts_start"], e["end"])
         if w:
@@ -447,14 +453,15 @@ def build_report(con):
             s["limited"] = link["slow"]
     if backhaul:
         backhaul["limited"] = link["slow"] or link["peer_slow"]
+    ipv6 = ipv6_summary(con, events, per_iface)
     monitor = monitor_findings(link, per_iface, stuck, events, con, start, my_role, backhaul)
-    findings = diagnose(per_iface, counted(events), my_role, backhaul, combined, net)
+    findings = diagnose(per_iface, counted(events), my_role, backhaul, combined, net, ipv6)
     return dict(start=start, end=now, span=span, per_iface=per_iface, speed=speed, dns=dns,
                 wifi=wifi, devices=devices, events=events, findings=monitor + findings,
                 role=my_role, backhaul=backhaul, combined=combined, net=net, link=link,
-                tests=tests_info,
+                tests=tests_info, ipv6=ipv6,
                 stuck={i: [{"start": a, "end": b} for a, b in p] for i, p in stuck.items()},
-                other=[e for e in events if e["kind"] not in OUTAGE_KINDS])
+                other=[e for e in events if e["kind"] not in OUTAGE_KINDS + V6_KINDS])
 
 
 def monitor_findings(link, per_iface, stuck, events, con, start, my_role, backhaul):
@@ -487,6 +494,57 @@ def monitor_findings(link, per_iface, stuck, events, con, start, my_role, backha
             text += (f" Its Wi-Fi signal was very strong ({med:.0f} dBm), which means it sat "
                      "right next to the access point; that close, a Wi-Fi radio can overload.")
         f.append(("monitor", text))
+    return f
+
+
+def ipv6_summary(con, events, per_iface, iface="eth0"):
+    """IPv6 on the cable: in use or not, outages while IPv4 worked, the address range going
+    missing or changing, and loss. None for data from before the IPv6 check existed."""
+    checked = meta_get(con, f"ipv6:{iface}")
+    v6t = [t for t in per_iface.get(iface, {}).get("targets", []) if is_v6(t["target"])]
+    if checked is None and not v6t:
+        return None
+    pick = lambda kind: [e for e in events if e["kind"] == kind and e["iface"] == iface]
+    down, lost = counted(pick("ipv6_down")), pick("ipv6_lost")
+    v4 = [t["loss"] for t in per_iface.get(iface, {}).get("targets", [])
+          if t["target"] != "gateway" and not is_v6(t["target"]) and t["loss"] is not None]
+    v6 = [t["loss"] for t in v6t if t["loss"] is not None]
+    return {"in_use": bool(v6t or checked or lost),
+            "ranges": csv_list(checked or meta_get(con, f"ipv6_last:{iface}", "") or ""),
+            "down": len(down), "down_s": sum(e["dur"] for e in down),
+            "longest": max([e["dur"] for e in down] or [0]),
+            "lost": len(lost), "lost_s": sum(e["dur"] for e in lost),
+            "changes": len(pick("ipv6_prefix_change")),
+            "loss": min(v6) if v6 else None, "v4_loss": min(v4) if v4 else None}
+
+
+def ipv6_findings(v6):
+    """Findings about IPv6 (problems only). Calls use IPv6 first when a home has it, so it
+    can break calls on its own while IPv4, web pages and our other checks look fine."""
+    f = []
+    if not v6 or not v6["in_use"]:
+        return f
+    why = ("Teams, Zoom and most phones and laptops use IPv6 (the newer way of connecting to "
+           "the internet) first when a home has it, so calls can freeze or drop even while web "
+           "pages still load.")
+    if v6["down"]:
+        f.append(("isp", f"{v6['down']} time(s) the internet stopped working over IPv6 while the "
+                         f"older connection type (IPv4) kept working (total {fmt_dur(v6['down_s'])}, "
+                         f"longest {fmt_dur(v6['longest'])}). {why} That points to the router's "
+                         "IPv6 settings or the internet provider's IPv6 service."))
+    if v6["lost"]:
+        f.append(("isp", f"Your network lost its IPv6 addresses {v6['lost']} time(s) "
+                         f"(total {fmt_dur(v6['lost_s'])}). Devices fall back to IPv4, and calls "
+                         "that were using IPv6 drop. This usually means the router didn't renew "
+                         "IPv6 from the internet provider, often after a modem restart."))
+    if v6["changes"]:
+        f.append(("isp", f"Your internet provider changed the home's IPv6 address range "
+                         f"{v6['changes']} time(s). Calls and other connections open at that "
+                         "moment can drop."))
+    v4_fine = v6["v4_loss"] is None or v6["v4_loss"] < (v6["loss"] or 0) / 2
+    if not v6["down"] and v6["loss"] is not None and v6["loss"] > 1 and v4_fine:
+        f.append(("loss", f"Over IPv6, {v6['loss']:.1f}% of our checks to the internet got no "
+                          "answer, far more than over IPv4. " + why))
     return f
 
 
@@ -583,7 +641,8 @@ def address_findings(net):
     return f
 
 
-def diagnose(per_iface, events, my_role="gateway", backhaul=None, combined=None, net=None):
+def diagnose(per_iface, events, my_role="gateway", backhaul=None, combined=None, net=None,
+             ipv6=None):
     """Plain-language findings for this unit, following the call-drop runbook (Track B)."""
     f = []
     eth = [e for e in events if e["iface"] == "eth0" and e["kind"] in OUTAGE_KINDS and e["dur"] >= 3]
@@ -638,7 +697,9 @@ def diagnose(per_iface, events, my_role="gateway", backhaul=None, combined=None,
                               "connection was fine. That points to Wi-Fi coverage at this spot, "
                               "not the internet service."))
     f += address_findings(net)
-    tgt =[t for p in per_iface.values() for t in p["targets"] if t["loss"] and t["loss"] > 1]
+    f += ipv6_findings(ipv6)
+    tgt = [t for p in per_iface.values() for t in p["targets"]
+           if t["loss"] and t["loss"] > 1 and not is_v6(t["target"])]
     if tgt and not (inet or gw or f):
         f.append(("loss", "No full outages, but packet loss above 1% was measured. Video calls "
                           "notice loss well before web browsing does."))

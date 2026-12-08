@@ -20,6 +20,7 @@ changing anything. Some may already be handled.
 | 12. Tailscale docs | **Done.** README section, build steps use a tagged auth key, installer message, `ccmon-status` peer check. No `--advertise-tags` flag (a tagged auth key covers it). |
 | 13. Stuck Wi-Fi | **Done, needs bench test.** Live detection + reset in the pinger; the report also finds it in recorded pings. Replay of 12-07: one 10.6 h period, wlan0 loss 0.03%. Reset and driver reload unverified on hardware. "Both units' Wi-Fi down at once" exclusion not built (the cable check covers a shared cause). |
 | 6 | Not started (medium). The stuck-Wi-Fi note already mentions placement when the signal was above -35 dBm. |
+| 15. IPv6 (lite) | **Done, needs bench test.** Raised 2026-12-08, see below. Simulator checks only; both home exports predate it. |
 | 3, 4, 5, 7, 8, 10, 11, 14 | Not started. Suggested order: 6, 3, 4, 5, 10, then the rest. |
 
 ## Test setup and data
@@ -461,6 +462,23 @@ within ±0.5% of the test length in seconds.
 - Speed tiles: about 720/39 Mbps; backhaul about 660 Mbps. No "limited by
   monitor's link" caveat.
 - Satellite Wi-Fi placement warning shown (-14 dBm; item 6).
+
+### 15. Lite IPv6 monitoring (medium, raised 2026-12-08)
+
+**Why:** Teams, Zoom and most devices use IPv6 first when a home has it
+(Comcast and Verizon Fios hand it out; eero supports it). IPv6 can fail on its
+own, e.g. the router losing its IPv6 range after a modem restart, so calls
+drop while every IPv4 check looks clean.
+
+**Built:** IPv6 pings on the cable (two targets) only while the network has
+IPv6; `ipv6_down` when IPv6 internet fails while the router and IPv4 internet
+answer; `ipv6_lost` / `ipv6_prefix_change` from the probe; report tile, rows,
+outage log and findings ("Not in use" when the home has no IPv6). Not counted
+in "% up" or the whole-home view. Not on Wi-Fi.
+
+**Acceptance (bench):** on a network with IPv6, `ccmon-status` shows the range;
+blocking one IPv6 target's replies for a minute gives one `ipv6_down` and an
+alert; on a network without IPv6 nothing extra is recorded.
 
 ## Not requested
 
