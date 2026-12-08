@@ -1,0 +1,5 @@
+PING 1.1.1.1 (1.1.1.1) from 192.168.4.20 eth0: 56(84) bytes of data.
+[1796739700.123456] 64 bytes from 1.1.1.1: icmp_seq=1 ttl=58 time=12.3 ms
+[1796739701.124601] no answer yet for icmp_seq=2
+[1796739702.125112] 64 bytes from 1.1.1.1: icmp_seq=3 ttl=58 time=13 ms
+From 192.168.4.20 icmp_seq=4 Destination Host Unreachable

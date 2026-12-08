@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- Tests: a pytest suite (`tests/`, ~150 tests, no Pi needed) for every
+  command-output reader, the probe's and pinger's event rules, heavy-test timing,
+  DHCP packets and the web app; an install test (`install.sh` twice in a Debian
+  Trixie container); `tools/bench_test.sh`, which breaks things on purpose on a
+  real Pi and checks the events; and `tools/capture_fixtures.sh` +
+  `scrub_capture.py` to add real, scrubbed command output as test data. All but
+  the bench test run on every push.
+- To make that testable, command running and output reading are now separate
+  functions, and `ccmon-wifi`'s password step is `ccmon/wifikey.py`. No change
+  in behavior.
+- `install.sh`: the sudoers rule is now `etc/sudoers-ccmon`, checked before it
+  goes live (a bad file can't lock out sudo); `/etc/hosts` is rewritten in place.
 - IPv6 on Wi-Fi: the dashboard's Wi-Fi panel shows its IPv6 range, and a new
   event and alert, "Wi-Fi lost its IPv6 addresses", fire when Wi-Fi loses IPv6
   for about a minute while the cable keeps it (mesh Wi-Fi dropping the

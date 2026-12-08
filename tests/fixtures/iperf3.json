@@ -1,0 +1,24 @@
+{
+ "start": {
+  "connected": [
+   {
+    "local_host": "192.168.4.21",
+    "remote_host": "192.168.4.20"
+   }
+  ]
+ },
+ "intervals": [],
+ "end": {
+  "sum_sent": {
+   "seconds": 8.0,
+   "bytes": 650000000,
+   "bits_per_second": 650000000.0,
+   "retransmits": 12
+  },
+  "sum_received": {
+   "seconds": 8.0,
+   "bytes": 640000000,
+   "bits_per_second": 640123456.0
+  }
+ }
+}

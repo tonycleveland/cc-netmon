@@ -1,0 +1,4 @@
+PING 2606:4700:4700::1111 (2606:4700:4700::1111) from 2601:47:4000:ab:9c1e:44ff:fe2a:1b7c eth0: 56 data bytes
+[1796739700.223456] 64 bytes from 2606:4700:4700::1111: icmp_seq=1 ttl=57 time=14.1 ms
+[1796739701.224601] no answer yet for icmp_seq=2
+From 2601:47:4000:ab::1 icmp_seq=3 Destination unreachable: No route

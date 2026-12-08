@@ -1,0 +1,7 @@
+TestNet:82:WPA2
+TestNet:64:WPA2
+TestNet-Guest:70:
+Office\:5G:55:WPA2 802.1X
+Neighbor WPA3:40:WPA3
+Mixed:38:WPA2 WPA3
+:30:WPA2

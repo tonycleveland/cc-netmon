@@ -24,15 +24,20 @@ ccmon/                Python app, copied to /opt/ccmon/ccmon on the Pi
   probe.py            state/DNS/speed/LAN/backhaul/DHCP/lease/ARP probes by role      [root]
   dhcp.py             DHCP DISCOVER/OFFER check (raw socket + BPF, own replies only)
   wifiscan.py         helper for bin/ccmon-wifi: is the SSID visible, what security
+  wifikey.py          helper for bin/ccmon-wifi: writes the password into the profile (stdin)
   web.py              Flask dashboard, report, setup page, JSON API, CSV export      [user ccmon]
   templates/          Jinja (base, dashboard, report, setup). Brand colors live in base.html
   static/             logo.png, vendored Chart.js 4 (MIT)
 bin/                  ccmon-reset, ccmon-wifi, ccmon-status, ccmon-report -> /usr/local/bin
 systemd/              ccmon-pinger, -probe, -web, -firewall, -iperf services
-etc/                  ccmon.conf (defaults), firewall.nft, 90-ccmon.conf (sysctl)
+etc/                  ccmon.conf (defaults), firewall.nft, 90-ccmon.conf (sysctl), sudoers-ccmon
+tests/               pytest suite (no Pi needed); fixtures/ = saved command output
 tools/simulate.py     two-unit simulation + regression check (no Pi needed)
 tools/replay_export.py  replay real export zips (one or two units) + checks against known results
 tools/package.sh      builds dist/ccmon-netmon.tar.gz for scp to a Pi
+tools/test_install.sh  install.sh twice in a Debian Trixie container (CI)
+tools/bench_test.sh   fault-injection test on a real Pi (run before a release)
+tools/capture_fixtures.sh + scrub_capture.py  save real Pi command output as test fixtures
 docs/DESIGN.md        why things are the way they are; decision log
 ```
 
@@ -41,13 +46,15 @@ On the Pi: config `/etc/ccmon/ccmon.conf`, data `/var/lib/ccmon/ccmon.db` (SQLit
 ## Commands
 
 ```
-pip install flask waitress           # dev deps (Pi uses apt: python3-flask python3-waitress)
+pip install -r requirements-dev.txt  # flask, waitress, pytest (the Pi uses apt packages)
+python -m pytest                     # REQUIRED after any code change (about 1 s)
 python tools/simulate.py --check     # REQUIRED after any change to web.py/templates/diagnosis
 python tools/simulate.py             # run gateway :8101 + satellite :8102 with fake data
 python tools/simulate.py --shots out # screenshots (pip install playwright; playwright install chromium)
 python tools/replay_export.py GW.zip SAT.zip [--check]   # real exports, kept in .sim/exports/
 bash tools/package.sh                # -> dist/ccmon-netmon.tar.gz
-shellcheck -S warning bin/* install.sh tools/package.sh
+shellcheck -S warning bin/* install.sh tools/*.sh
+sudo bash bench_test.sh --yes [--stuck] [--wifi-join SSID]   # on a Pi; see the script
 ```
 
 Deploy an update to a Pi that's already provisioned: build the bundle, `scp` it,
@@ -57,11 +64,34 @@ steps are in README "Updating to a new version";
 note it runs `ccmon-reset`, which erases the current test's data, so don't update
 mid-job).
 
-There is no unit-test suite. `simulate.py --check` is the regression test: it
-asserts the combined view classifies the seeded scenario as 1x internet line,
-2x backhaul, 1x main router. Anything touching the pinger, probe, dhcp.py or nmcli/iw/
-arp-scan/arping/iperf3 parsing can only be verified on real hardware; say so when you
-change it.
+## Tests
+
+Four layers, cheapest first. The first three run on every push (GitHub Actions).
+
+1. **`tests/` (pytest, any OS, about 1 s).** Readers for every command's output
+   (`ip`, `nmcli`, `iw`, `ping`, `dig`, `arp-scan`, `arping`, `iperf3`, the speed
+   tests) against saved output in `tests/fixtures/`; the probe's and pinger's event
+   rules played second by second with a fake clock; heavy-test timing (random start,
+   ±10% drift, busy backoff); DHCP packets; the web app, setup page and combined-view
+   verdicts. Keep command-running and output-reading apart (`parse_*` functions) so
+   new readers can be tested the same way, and add a fixture for each new command.
+2. **`tools/simulate.py --check`** and **`tools/replay_export.py --check`**: whole
+   reports from a simulated job and from real exports.
+3. **`tools/test_install.sh`**: `install.sh` twice in a Debian Trixie container (a new
+   unit, then an update), with systemd, Tailscale and Wi-Fi replaced by stand-ins.
+   Also checks sudoers, the service files and that the dashboard answers.
+4. **`tools/bench_test.sh`, on a real Pi** (about 15 min, before a release): blocks
+   pings, drops the Wi-Fi, removes its IPv6, sticks it, and checks the right events.
+   Also checks the linked unit is reachable as the dashboard user, the Wi-Fi password
+   never appears on a command line, and (optionally) SD card writes.
+
+The saved command output in `tests/fixtures/` is made up in each tool's real format.
+After a Raspberry Pi OS update, refresh real copies with `tools/capture_fixtures.sh`
+(on the Pi) and `tools/scrub_capture.py` (on the PC), which strips MACs, network
+names, the home's IPv6 range and public IP into `tests/fixtures/pi/`.
+
+What still needs a Pi: anything about timing on real hardware, the services starting
+at boot, the raw-socket DHCP check, and the Wi-Fi driver. Say so when you change it.
 
 ## Rules that matter
 

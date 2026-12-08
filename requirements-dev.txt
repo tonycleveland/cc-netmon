@@ -1,0 +1,4 @@
+# For running the checks on a PC or in CI. The Pi itself uses apt packages (install.sh).
+flask
+waitress
+pytest

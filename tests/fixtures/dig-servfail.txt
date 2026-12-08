@@ -1,0 +1,5 @@
+
+; <<>> DiG 9.20.4-3-Debian <<>> -b 192.168.4.20 @192.168.4.1 microsoft.com A +tries=1 +time=2
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 5512
+;; Query time: 2001 msec

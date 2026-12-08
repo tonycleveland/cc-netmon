@@ -28,10 +28,12 @@ points at the cause.
   wait while the network looks busy, and their time windows (from both units)
   are left out of the figures. A stuck Wi-Fi radio on the Pi is detected, reset
   and counted as monitor downtime, not a customer outage.
-- **Tested against real data.** Two multi-day field runs on real hardware are
-  replayed by `tools/replay_export.py` against known results, and a simulated
-  two-unit job (`tools/simulate.py --check`) runs on every push. The field
-  test write-up is in `docs/findings-2026-12-04-home-test.md`.
+- **Tested at four levels.** On every push: unit tests for every command-output
+  reader and event rule (`tests/`), a simulated two-unit job, and a full install
+  (twice) in a Debian container. Two multi-day field runs on real hardware are
+  replayed by `tools/replay_export.py` against known results, and
+  `tools/bench_test.sh` breaks things on purpose on a real Pi before a release.
+  The field test write-up is in `docs/findings-2026-12-04-home-test.md`.
 - **Metadata only.** Timing, outages, address checks and a device list. It never
   captures traffic contents, and the dashboard is reachable only over Tailscale.
 
@@ -449,9 +451,12 @@ contents of any traffic. Data is erased when the device is collected."
 `CONTRIBUTING.md` layout, checks and project rules · `docs/DESIGN.md` reasoning and decision log ·
 `install.sh` provisioning · `ccmon-iperf` service is the backhaul-test target · `ccmon/` Python services + dashboard ·
 `bin/` helper commands · `systemd/` services · `etc/` config, firewall, sysctl ·
-`tools/` PC-side helpers: `simulate.py` (fake two-unit job, regression check),
+`tests/` unit tests (`python -m pytest`) ·
+`tools/` helpers: `simulate.py` (fake two-unit job, regression check),
 `replay_export.py` (replay real "raw data" exports from a job; keep them in
-`.sim/exports/`, which git ignores) and `package.sh` (builds the bundle).
+`.sim/exports/`, which git ignores), `package.sh` (builds the bundle),
+`test_install.sh` (install test in a container), `bench_test.sh` (fault tests on a
+real Pi) and `capture_fixtures.sh` / `scrub_capture.py` (real command output for the tests).
 Settings live in `/etc/ccmon/ccmon.conf` on the Pi. Data lives in
 `/var/lib/ccmon/ccmon.db` (about 40 MB/day with Wi-Fi on).
 

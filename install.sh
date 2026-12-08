@@ -61,7 +61,8 @@ systemctl enable --now tailscaled
 
 step "Hostname, Wi-Fi country, watchdog, logging limits"
 hostnamectl set-hostname "$HOST"
-sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$HOST/" /etc/hosts
+# rewritten in place (same file), so this also works where /etc/hosts is a mount
+HOSTS=$(sed "s/^127\.0\.1\.1.*/127.0.1.1\t$HOST/" /etc/hosts) && printf '%s\n' "$HOSTS" > /etc/hosts
 raspi-config nonint do_wifi_country "$COUNTRY" 2>/dev/null || true
 rfkill unblock wifi 2>/dev/null || true
 mkdir -p /etc/systemd/system.conf.d /etc/systemd/journald.conf.d
@@ -91,10 +92,12 @@ c = configparser.ConfigParser(interpolation=None); c.read(p)
 c["alerts"]["ntfy_topic"] = sys.argv[1]
 with open(p, "w") as f: c.write(f)
 PY
-cat > /etc/sudoers.d/ccmon <<'EOF'
-ccmon ALL=(root) NOPASSWD: /usr/local/bin/ccmon-reset, /usr/local/bin/ccmon-wifi
-EOF
-chmod 440 /etc/sudoers.d/ccmon; visudo -cf /etc/sudoers.d/ccmon >/dev/null
+# A bad sudoers file can lock out sudo: check it under a name sudo ignores (it has a
+# dot in it), then move it into place.
+install -m 440 etc/sudoers-ccmon /etc/sudoers.d/ccmon.new
+visudo -cf /etc/sudoers.d/ccmon.new >/dev/null \
+  || { rm -f /etc/sudoers.d/ccmon.new; echo "sudoers check failed"; exit 1; }
+mv /etc/sudoers.d/ccmon.new /etc/sudoers.d/ccmon
 install -m 644 systemd/*.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now ccmon-firewall ccmon-web

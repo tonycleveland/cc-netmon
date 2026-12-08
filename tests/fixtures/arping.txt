@@ -1,0 +1,5 @@
+ARPING 192.168.4.1 from 192.168.4.20 eth0
+Unicast reply from 192.168.4.1 [AA:BB:CC:00:00:01]  1.204ms
+Unicast reply from 192.168.4.1 [AA:BB:CC:00:00:01]  0.981ms
+Sent 2 probes (2 broadcast(s))
+Received 2 response(s)

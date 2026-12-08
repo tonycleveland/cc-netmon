@@ -1,0 +1,12 @@
+DHCP4.OPTION[1]:broadcast_address = 192.168.4.255
+DHCP4.OPTION[2]:dhcp_client_identifier = 01:aa:bb:cc:00:00:20
+DHCP4.OPTION[3]:dhcp_lease_time = 86400
+DHCP4.OPTION[4]:dhcp_server_identifier = 192.168.4.1
+DHCP4.OPTION[5]:domain_name_servers = 192.168.4.1
+DHCP4.OPTION[6]:expiry = 1796825025
+DHCP4.OPTION[7]:host_name = cc-netmon-1
+DHCP4.OPTION[8]:ip_address = 192.168.4.20
+DHCP4.OPTION[9]:next_server = 0.0.0.0
+DHCP4.OPTION[10]:requested_broadcast_address = 1
+DHCP4.OPTION[11]:routers = 192.168.4.1
+DHCP4.OPTION[12]:subnet_mask = 255.255.255.0

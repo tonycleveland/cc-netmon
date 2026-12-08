@@ -18,6 +18,7 @@ DB_PATH = os.path.join(DATA_DIR, "ccmon.db")
 # Set by tools/simulate.py: report only the simulated data, never this machine's own
 # network cards (on a Linux CI runner they would otherwise leak into the checks).
 SIMULATED = bool(os.environ.get("CCMON_SIM"))
+SYS_NET = "/sys/class/net"  # tests point this at a fake folder
 VERSION_PATH = os.environ.get("CCMON_VERSION", os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "VERSION"))
 
@@ -200,31 +201,32 @@ def run(cmd, timeout=30):
         return 1, "", str(e)
 
 
-def iface_ipv4(iface):
-    if SIMULATED:  # CCMON_SIM_IP = the simulated unit's wired address; Wi-Fi gets +100
-        a, b, c, d = os.environ.get("CCMON_SIM_IP", "192.168.4.20").split(".")
-        return f"{a}.{b}.{c}.{int(d) + (100 if iface.startswith('wl') else 0)}", 24
-    rc, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", iface])
+def sys_net(iface, name):
+    """Contents of /sys/class/net/<iface>/<name>, stripped; None if it can't be read."""
+    try:
+        return open(os.path.join(SYS_NET, iface, name)).read().strip()
+    except OSError:
+        return None
+
+
+# ------------------------------------------------------------------ command output
+# Each reader below takes the text a command printed, so tests can feed it saved
+# output (tests/fixtures/). The functions that run the commands call these.
+def parse_ipv4(out):
+    """`ip -4 -o addr show dev X` -> (address, prefix length) or (None, None)."""
     m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", out)
     return (m.group(1), int(m.group(2))) if m else (None, None)
 
 
-def iface_gateway(iface):
-    if SIMULATED:
-        return "192.168.4.1"
-    rc, out, _ = run(["ip", "-4", "route", "show", "default", "dev", iface])
+def parse_gateway(out):
+    """`ip -4 route show default dev X` -> router address or None."""
     m = re.search(r"via (\d+\.\d+\.\d+\.\d+)", out)
     return m.group(1) if m else None
 
 
-def iface_ipv6(iface):
-    """This unit's public IPv6 address ranges on `iface`, e.g. ['2601:47:4000:ab::/64'].
-    Empty when the network doesn't hand out IPv6 (or not yet). Ranges, not addresses:
-    devices rotate their own IPv6 address daily for privacy, the range stays put.
-    Private (fd00::) and link-local addresses don't reach the internet, so they don't count."""
-    if SIMULATED:
-        return []
-    _, out, _ = run(["ip", "-6", "-o", "addr", "show", "dev", iface, "scope", "global"])
+def parse_ipv6_ranges(out):
+    """`ip -6 -o addr show dev X scope global` -> sorted public ranges, e.g.
+    ['2601:47:4000:ab::/64']. Private (fd00::) and documentation ranges don't count."""
     nets = set()
     for addr, plen in re.findall(r"inet6 ([0-9a-f:]+)/(\d+)", out):
         try:
@@ -234,6 +236,41 @@ def iface_ipv6(iface):
         if ip.ip.is_global:
             nets.add(str(ip.network))
     return sorted(nets)
+
+
+def parse_iw_link(out):
+    """`iw dev wlan0 link` -> {"bssid", "ssid", "signal", "freq", "tx"} (None when absent).
+    "Not connected." gives all None."""
+    g = lambda rx: (re.search(rx, out) or [None, None])[1]
+    sig, freq, tx = g(r"signal: (-?\d+)"), g(r"freq: ([\d.]+)"), g(r"tx bitrate: ([\d.]+)")
+    ssid = g(r"SSID: (.+)")
+    return {"bssid": g(r"Connected to ([0-9a-f:]{17})"), "ssid": ssid.strip() if ssid else None,
+            "signal": int(sig) if sig else None, "freq": float(freq) if freq else None,
+            "tx": float(tx) if tx else None}
+
+
+def iface_ipv4(iface):
+    if SIMULATED:  # CCMON_SIM_IP = the simulated unit's wired address; Wi-Fi gets +100
+        a, b, c, d = os.environ.get("CCMON_SIM_IP", "192.168.4.20").split(".")
+        return f"{a}.{b}.{c}.{int(d) + (100 if iface.startswith('wl') else 0)}", 24
+    return parse_ipv4(run(["ip", "-4", "-o", "addr", "show", "dev", iface])[1])
+
+
+def iface_gateway(iface):
+    if SIMULATED:
+        return "192.168.4.1"
+    return parse_gateway(run(["ip", "-4", "route", "show", "default", "dev", iface])[1])
+
+
+def iface_ipv6(iface):
+    """This unit's public IPv6 address ranges on `iface`, e.g. ['2601:47:4000:ab::/64'].
+    Empty when the network doesn't hand out IPv6 (or not yet). Ranges, not addresses:
+    devices rotate their own IPv6 address daily for privacy, the range stays put.
+    Private (fd00::) and link-local addresses don't reach the internet, so they don't count."""
+    if SIMULATED:
+        return []
+    return parse_ipv6_ranges(run(["ip", "-6", "-o", "addr", "show", "dev", iface, "scope",
+                                  "global"])[1])
 
 
 def is_v6(target):
@@ -249,9 +286,8 @@ def iface_link_speed(iface):
     if SIMULATED:
         return None, None
     try:
-        speed = int(open(f"/sys/class/net/{iface}/speed").read().strip())
-        duplex = open(f"/sys/class/net/{iface}/duplex").read().strip()
-    except (OSError, ValueError):
+        speed, duplex = int(sys_net(iface, "speed")), sys_net(iface, "duplex")
+    except (TypeError, ValueError):  # unreadable, or "-1"-style junk while the link is down
         return None, None
     return (speed, duplex) if speed > 0 else (None, None)
 
@@ -262,10 +298,7 @@ def link_is_slow(speed, duplex):
 
 def iface_ready(iface):
     """Link up and an IPv4 address assigned. For Wi-Fi: associated and has an address."""
-    try:
-        if open(f"/sys/class/net/{iface}/operstate").read().strip() != "up":
-            return False
-    except OSError:
+    if sys_net(iface, "operstate") != "up":
         return False
     return bool(iface_ipv4(iface)[0])
 
@@ -280,7 +313,7 @@ def wifi_configured(conf):
 def active_interfaces(conf):
     result = []
     for iface in csv_list(conf["general"]["interfaces"]):
-        if not os.path.exists(f"/sys/class/net/{iface}"):
+        if not os.path.exists(os.path.join(SYS_NET, iface)):
             continue
         if iface.startswith("wl") and not wifi_configured(conf):
             continue

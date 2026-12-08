@@ -133,7 +133,8 @@ check, the lease watch, the ARP check, the Wi-Fi join, link-speed recording,
 Tailscale access and the two-unit combined view. Both raw exports replay with
 `tools/replay_export.py --check` (see `docs/findings-2026-12-04-home-test.md`).
 
-**Not yet verified on hardware** (simulator, replay or sample-output tests only):
+**Not yet verified on hardware** (unit tests, simulator or replay only). Most of
+these are now steps in `tools/bench_test.sh`; run it on a unit to close them:
 
 - Stuck-Wi-Fi recovery (2026-12-07): detection is checked against the 12-07
   export, but the live reset (`nmcli connection down/up`), the driver reload
@@ -154,7 +155,10 @@ Tailscale access and the two-unit combined view. Both raw exports replay with
 - `ccmon-wifi` error wording for wrong password, out of range and DHCP failure.
 - eero specifically: both home tests ran on Google/Nest Wifi. eero answering
   the DHCP check and its IPv6 behaviour are still to be seen on a job.
-- Re-running `install.sh` on a Pi already tagged in Tailscale.
+- Re-running `install.sh` on a Pi already tagged in Tailscale (the container
+  install test covers the update path with Tailscale stood in).
+- Reaching the linked unit by its Tailscale address (`tailscale ip -4 <name>`)
+  as the `ccmon` user (2026-12-08).
 
 **Known limits:**
 
@@ -278,3 +282,23 @@ Tailscale access and the two-unit combined view. Both raw exports replay with
   logged. Range changes are logged from the cable only. Not counted while the
   monitor's own Wi-Fi was stuck. Still no IPv6 pings over Wi-Fi: outages are
   the router's or ISP's, which the cable already shows.
+- 2026-12-08: Tests in four layers. Until now the only automatic checks were the
+  simulator and the export replay, which test the report end to end but never
+  the code that runs on the Pi; that code was "verify on hardware". Now:
+  (1) a pytest suite (`tests/`, about 1 s, any OS). To make it possible, every
+  command's output reader was split from running the command (`parse_*` in
+  common.py and probe.py, `parse_ping_line` in pinger.py, `wifikey.py` out of
+  `ccmon-wifi`), the pinger's once-a-second work became `outage_tick()`, and the
+  heavy-test timing rules became `first_delay`/`next_delay`/`heavy_gate`. Event
+  rules are tested by playing short stories with a fake clock. Behavior is
+  unchanged: simulator and both replays give the same results.
+  (2) simulator + replay, as before. (3) `tools/test_install.sh`: `install.sh`
+  twice in a Debian Trixie container, with systemd/Tailscale/Wi-Fi replaced by
+  stand-ins, checking that an update keeps hostname, role, peers, topic and the
+  Tailscale login. For this, the sudoers rule moved to `etc/sudoers-ccmon` and is
+  checked under a name sudo ignores before it goes live, and `/etc/hosts` is
+  rewritten in place (Docker mounts it). (4) `tools/bench_test.sh` on a real Pi:
+  faults made with a temporary nft table that blocks only pings (SSH and
+  Tailscale keep working), plus nmcli for the Wi-Fi. Sample command output in
+  `tests/fixtures/` is made up in the real formats; `capture_fixtures.sh` +
+  `scrub_capture.py` add real, scrubbed output from a Pi.

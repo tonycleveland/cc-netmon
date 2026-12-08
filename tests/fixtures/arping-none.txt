@@ -1,0 +1,3 @@
+ARPING 192.168.4.1 from 192.168.4.20 eth0
+Sent 3 probes (3 broadcast(s))
+Received 0 response(s)

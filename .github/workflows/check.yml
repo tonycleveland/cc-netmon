@@ -8,13 +8,30 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version: "3.13"   # what Raspberry Pi OS Trixie ships
       - name: Install dependencies
-        run: pip install flask waitress
+        run: pip install -r requirements-dev.txt
+      - name: Unit tests (parsers, event rules, web app)
+        run: python -m pytest -q
       - name: Simulated two-unit job (regression check)
         run: python tools/simulate.py --check
       - name: Shell scripts
-        run: shellcheck -S warning bin/* install.sh tools/package.sh
+        run: shellcheck -S warning bin/* install.sh tools/*.sh
+      - name: Firewall rules parse
+        run: |
+          sudo apt-get install -y -qq nftables >/dev/null
+          sudo nft -c -f etc/firewall.nft
+
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # package.sh names the version from the tags
+      - name: Build the bundle
+        run: bash tools/package.sh
+      - name: Install twice on Debian Trixie (new unit, then an update)
+        run: docker run --rm -v "$PWD:/src:ro" debian:trixie bash /src/tools/test_install.sh

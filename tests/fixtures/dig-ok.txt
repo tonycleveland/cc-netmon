@@ -1,0 +1,19 @@
+
+; <<>> DiG 9.20.4-3-Debian <<>> -b 192.168.4.20 @192.168.4.1 microsoft.com A +tries=1 +time=2
+; (1 server found)
+;; global options: +cmd
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 41870
+;; flags: qr rd ra; QUERY: 1, ANSWER: 5, AUTHORITY: 0, ADDITIONAL: 1
+
+;; QUESTION SECTION:
+;microsoft.com.			IN	A
+
+;; ANSWER SECTION:
+microsoft.com.		1683	IN	A	20.70.246.20
+
+;; Query time: 23 msec
+;; SERVER: 192.168.4.1#53(192.168.4.1) (UDP)
+;; WHEN: Mon Dec 07 10:12:01 EST 2026
+;; MSG SIZE  rcvd: 122
+

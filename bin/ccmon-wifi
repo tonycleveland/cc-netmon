@@ -11,6 +11,7 @@ set -uo pipefail
 NAME=ccmon-wifi
 IF=wlan0
 HELPER=/opt/ccmon/ccmon/wifiscan.py
+KEYHELPER=/opt/ccmon/ccmon/wifikey.py
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 
 fail() {
@@ -69,24 +70,7 @@ if [ -n "$PASS" ]; then
   nmcli connection modify "$NAME" wifi-sec.key-mgmt "$KEYMGMT" || fail "couldn't save the password."
   FILE=$(nmcli -t -f NAME,FILENAME connection show | awk -F: -v n="$NAME" '$1 == n {print $2; exit}')
   [ -f "$FILE" ] || fail "couldn't find the Wi-Fi profile file to save the password."
-  printf '%s' "$PASS" | python3 -c '
-import sys
-path, pw = sys.argv[1], sys.stdin.read()
-val = pw.replace("\\", "\\\\")          # keyfile escaping: backslash, leading space
-if val.startswith(" "):
-    val = "\\s" + val[1:]
-out, done = [], False
-for line in open(path).read().splitlines():
-    if line.strip().startswith("psk="):
-        continue
-    out.append(line)
-    if line.strip() == "[wifi-security]" and not done:
-        out.append("psk=" + val)
-        done = True
-if not done:
-    out += ["", "[wifi-security]", "psk=" + val]
-open(path, "w").write("\n".join(out) + "\n")
-' "$FILE" || fail "couldn't save the password."
+  printf '%s' "$PASS" | python3 "$KEYHELPER" "$FILE" || fail "couldn't save the password."
   nmcli connection load "$FILE" || fail "couldn't save the password."
 fi
 OUT=$(nmcli --wait 45 connection up "$NAME" 2>&1); RC=$?

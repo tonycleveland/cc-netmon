@@ -1,0 +1,1 @@
+2: eth0    inet 192.168.4.20/24 brd 192.168.4.255 scope global dynamic noprefixroute eth0\       valid_lft 85432sec preferred_lft 85432sec

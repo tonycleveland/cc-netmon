@@ -1,0 +1,12 @@
+Connected to aa:bb:cc:00:00:02 (on wlan0)
+	SSID: TestNet
+	freq: 5745.0
+	RX: 1520345 bytes (10234 packets)
+	TX: 402113 bytes (2311 packets)
+	signal: -52 dBm
+	rx bitrate: 433.3 MBit/s VHT-MCS 9 80MHz short GI VHT-NSS 1
+	tx bitrate: 390.0 MBit/s VHT-MCS 8 80MHz short GI VHT-NSS 1
+
+	bss flags: short-slot-time
+	dtim period: 3
+	beacon int: 100

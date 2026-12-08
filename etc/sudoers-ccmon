@@ -1,0 +1,2 @@
+# The dashboard (user ccmon) may run only these two, as root: start a new test and join Wi-Fi.
+ccmon ALL=(root) NOPASSWD: /usr/local/bin/ccmon-reset, /usr/local/bin/ccmon-wifi

@@ -11,8 +11,8 @@ import time
 import dhcp
 from common import (Alerter, active_interfaces, connect, csv_list, fetch_peer, fmt_dur,
                     fmt_span, fmt_ts, iface_gateway, iface_ipv4, iface_ipv6, iface_label,
-                    iface_link_speed,
-                    link_is_slow, load_conf, meta_get, meta_set, network_busy, probe_setting, run)
+                    iface_link_speed, link_is_slow, load_conf, meta_get, meta_set,
+                    network_busy, parse_iw_link, probe_setting, run, sys_net)
 
 conf = load_conf()
 P = conf["probe"]
@@ -50,33 +50,108 @@ def event(kind, iface, detail, ts_end=None, alert=None, why="", db=None):
                             f"Detail: {detail}".strip())
 
 
+# ---------------------------------------------------------------- command output
+# Readers for what each command prints, kept apart from running it so the tests can
+# feed them saved output (tests/fixtures/).
+def parse_neigh_mac(out):
+    """`ip neigh show <ip> dev X` -> the MAC that answered, or None."""
+    m = re.search(r"lladdr ([0-9a-f:]{17})", out)
+    return m.group(1) if m else None
+
+
+def parse_nmcli_dns(out):
+    """`nmcli -g IP4.DNS device show X` ("a | b", or one per line) -> "a,b" sorted."""
+    return ",".join(sorted(x for x in out.replace("|", "\n").split() if x))
+
+
+def parse_dig(rc, out):
+    """`dig ... +tries=1` -> query time in ms if the lookup worked, else None."""
+    m = re.search(r"Query time: (\d+) msec", out)
+    return float(m.group(1)) if rc == 0 and m and "status: NOERROR" in out else None
+
+
+def parse_librespeed(out):
+    """`librespeed-cli --json` -> (down, up, ping, jitter, server). Raises ValueError."""
+    try:
+        r = json.loads(out)
+        r = r[0] if isinstance(r, list) else r
+        return (r.get("download"), r.get("upload"), r.get("ping"), r.get("jitter"),
+                (r.get("server") or {}).get("name"))
+    except (IndexError, AttributeError, TypeError) as e:
+        raise ValueError(str(e)) from e
+
+
+def parse_speedtest_cli(out):
+    """`speedtest-cli --json` -> (down, up, ping, None, server). Raises ValueError."""
+    try:
+        r = json.loads(out)
+        return (r["download"] / 1e6, r["upload"] / 1e6, r.get("ping"), None,
+                (r.get("server") or {}).get("sponsor"))
+    except (KeyError, TypeError) as e:
+        raise ValueError(str(e)) from e
+
+
+def parse_arp_scan(out):
+    """`arp-scan --plain` -> [(ip, mac lowercase, vendor)]."""
+    found = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2 or not re.match(r"\d+\.\d+\.\d+\.\d+$", parts[0]):
+            continue
+        found.append((parts[0], parts[1].lower(), parts[2] if len(parts) > 2 else ""))
+    return found
+
+
+def parse_dhcp4_lease(out):
+    """`nmcli -t -f DHCP4 device show X` -> {"expiry", "lease_s", "server", "ip"} or None."""
+    opts = dict(re.findall(r"DHCP4\.OPTION\[\d+\]:(\w+) = (.*)", out))
+    try:
+        return {"expiry": float(opts["expiry"]), "lease_s": float(opts["dhcp_lease_time"]),
+                "server": opts.get("dhcp_server_identifier", ""), "ip": opts.get("ip_address", "")}
+    except (KeyError, ValueError):
+        return None
+
+
+ARP_REPLY = re.compile(r"reply from [\d.]+ \[([0-9A-Fa-f:]{17})\]\s+([\d.]+)ms")
+
+
+def parse_arping(out):
+    """`arping -c 2 <router>` -> (sorted MACs that answered, fastest reply ms or None)."""
+    replies = ARP_REPLY.findall(out)
+    macs = sorted({m.lower() for m, _ in replies})
+    return macs, (min(float(t) for _, t in replies) if replies else None)
+
+
+def parse_iperf(rc, out, err):
+    """`iperf3 -J` -> (Mbps received, retransmits). Raises RuntimeError on failure."""
+    try:
+        r = json.loads(out or "{}")
+    except ValueError:
+        r = {}
+    if r.get("error") or rc != 0:
+        raise RuntimeError(r.get("error") or err.strip() or "iperf3 failed")
+    try:
+        end = r["end"]
+        return end["sum_received"]["bits_per_second"] / 1e6, end.get("sum_sent", {}).get("retransmits")
+    except (KeyError, TypeError) as e:
+        raise RuntimeError(f"iperf3 output missing {e}") from e
+
+
 # ---------------------------------------------------------------- state
 def read_state(iface):
-    try:
-        carrier = open(f"/sys/class/net/{iface}/operstate").read().strip()
-    except OSError:
-        carrier = "missing"
+    carrier = sys_net(iface, "operstate") or "missing"
     ip, _ = iface_ipv4(iface)
     gw = iface_gateway(iface)
-    gw_mac = None
-    if gw:
-        _, out, _ = run(["ip", "neigh", "show", gw, "dev", iface])
-        m = re.search(r"lladdr ([0-9a-f:]{17})", out)
-        gw_mac = m.group(1) if m else None
-    _, out, _ = run(["nmcli", "-g", "IP4.DNS", "device", "show", iface])
-    dns = ",".join(sorted(x for x in out.replace("|", "\n").split() if x))
+    gw_mac = parse_neigh_mac(run(["ip", "neigh", "show", gw, "dev", iface])[1]) if gw else None
+    dns = parse_nmcli_dns(run(["nmcli", "-g", "IP4.DNS", "device", "show", iface])[1])
     st = {"link": carrier, "ip": ip, "gw": gw, "gw_mac": gw_mac, "dns": dns}
     st["ip6"] = ",".join(iface_ipv6(iface))
     if iface.startswith("wl"):
-        _, out, _ = run(["iw", "dev", iface, "link"])
-        g = lambda rx: (re.search(rx, out) or [None, None])[1]
-        st["bssid"] = g(r"Connected to ([0-9a-f:]{17})")
-        st["ssid"] = g(r"SSID: (.+)")
-        sig, freq, tx = g(r"signal: (-?\d+)"), g(r"freq: ([\d.]+)"), g(r"tx bitrate: ([\d.]+)")
+        w = parse_iw_link(run(["iw", "dev", iface, "link"])[1])
+        st["bssid"], st["ssid"] = w["bssid"], w["ssid"]
         if st["bssid"]:
             con.execute("INSERT INTO wifi VALUES(?,?,?,?,?,?)",
-                        (time.time(), st["ssid"], st["bssid"], float(sig) if sig else None,
-                         float(freq) if freq else None, float(tx) if tx else None))
+                        (time.time(), w["ssid"], w["bssid"], w["signal"], w["freq"], w["tx"]))
             con.commit()
     return st
 
@@ -269,10 +344,8 @@ def check_dns():
         for name in names:
             rc, out, _ = run(["dig", "-b", ip, f"@{server}", name, "A",
                               "+tries=1", "+time=2"], timeout=5)
-            m = re.search(r"Query time: (\d+) msec", out)
-            ok = rc == 0 and m and "status: NOERROR" in out
-            ms = float(m.group(1)) if ok else None
-            fails += 0 if ok else 1
+            ms = parse_dig(rc, out)
+            fails += 0 if ms is not None else 1
             con.execute("INSERT INTO dns VALUES(?,?,?,?,?)", (time.time(), iface, name, server, ms))
         con.commit()
         streak = dns_fail_streak.get(iface, 0) + 1 if fails == len(names) else 0
@@ -293,20 +366,14 @@ def check_speed():
         if shutil.which("librespeed-cli"):
             rc, out, e = run(["librespeed-cli", "--json", "--source", ip], timeout=180)
             try:
-                r = json.loads(out)
-                r = r[0] if isinstance(r, list) else r
-                down, up = r.get("download"), r.get("upload")
-                png, jit = r.get("ping"), r.get("jitter")
-                server = (r.get("server") or {}).get("name")
-            except (ValueError, IndexError, AttributeError):
+                down, up, png, jit, server = parse_librespeed(out)
+            except ValueError:
                 err = (e or out)[:300] or "no output"
         elif shutil.which("speedtest-cli"):
             rc, out, e = run(["speedtest-cli", "--json", "--secure", "--source", ip], timeout=180)
             try:
-                r = json.loads(out)
-                down, up = r["download"] / 1e6, r["upload"] / 1e6
-                png, server = r.get("ping"), (r.get("server") or {}).get("sponsor")
-            except (ValueError, KeyError):
+                down, up, png, jit, server = parse_speedtest_cli(out)
+            except ValueError:
                 err = (e or out)[:300] or "no output"
         else:
             err = "no speed test tool installed"
@@ -328,12 +395,7 @@ def check_lan():
     now = time.time()
     seen = {}
     baseline = con.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 0
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 2 or not re.match(r"\d+\.\d+\.\d+\.\d+$", parts[0]):
-            continue
-        ip, mac = parts[0], parts[1].lower()
-        vendor = parts[2] if len(parts) > 2 else ""
+    for ip, mac, vendor in parse_arp_scan(out):
         seen.setdefault(ip, set()).add(mac)
         row = con.execute("SELECT mac FROM devices WHERE mac=?", (mac,)).fetchone()
         if row:
@@ -407,13 +469,7 @@ lease_prev = {}  # iface -> {"expiry", "lease_s", "server", "ip", "late"}
 
 def read_lease(iface):
     """This unit's current DHCP lease as NetworkManager reports it (no network traffic)."""
-    _, out, _ = run(["nmcli", "-t", "-f", "DHCP4", "device", "show", iface])
-    opts = dict(re.findall(r"DHCP4\.OPTION\[\d+\]:(\w+) = (.*)", out))
-    try:
-        return {"expiry": float(opts["expiry"]), "lease_s": float(opts["dhcp_lease_time"]),
-                "server": opts.get("dhcp_server_identifier", ""), "ip": opts.get("ip_address", "")}
-    except (KeyError, ValueError):
-        return None
+    return parse_dhcp4_lease(run(["nmcli", "-t", "-f", "DHCP4", "device", "show", iface])[1])
 
 
 def check_lease():
@@ -421,10 +477,7 @@ def check_lease():
         cur, old = read_lease(iface), lease_prev.get(iface)
         now = time.time()
         if cur is None:
-            try:
-                up = open(f"/sys/class/net/{iface}/operstate").read().strip() == "up"
-            except OSError:
-                up = False
+            up = sys_net(iface, "operstate") == "up"
             if old and up:  # had a lease, link still up, lease gone
                 event("dhcp_lease_lost", iface,
                       f"lease from {old['server']} for {old['ip']} disappeared",
@@ -452,9 +505,6 @@ def check_lease():
 
 
 # ---------------------------------------------------------------- gateway ARP check
-ARP_REPLY = re.compile(r"reply from [\d.]+ \[([0-9A-Fa-f:]{17})\]\s+([\d.]+)ms")
-
-
 def arp_loop(every):
     """Own thread so a long speed test or LAN scan can't pause it. Every `every` s,
     asks "who is the router?" (ARP) on each interface and records who answered."""
@@ -471,9 +521,7 @@ def arp_loop(every):
             if not gw or not iface_ipv4(iface)[0]:
                 continue
             _, out, _ = run(["arping", "-I", iface, "-b", "-c", "2", "-w", "3", gw], timeout=6)
-            replies = ARP_REPLY.findall(out)
-            macs = sorted({m.lower() for m, _ in replies})
-            ms = min(float(t) for _, t in replies) if replies else None
+            macs, ms = parse_arping(out)
             db.execute("INSERT INTO arp VALUES(?,?,?,?,?)",
                        (time.time(), iface, gw, ms, ",".join(macs)))
             db.commit()
@@ -504,12 +552,7 @@ def peer_lan_ip(peer):
 
 def iperf(ip, src, reverse):
     cmd = ["iperf3", "-c", ip, "-B", src, "-t", "8", "-J"] + (["-R"] if reverse else [])
-    rc, out, err = run(cmd, timeout=30)
-    r = json.loads(out or "{}")
-    if r.get("error") or rc != 0:
-        raise RuntimeError(r.get("error") or err.strip() or "iperf3 failed")
-    end = r["end"]
-    return end["sum_received"]["bits_per_second"] / 1e6, end.get("sum_sent", {}).get("retransmits")
+    return parse_iperf(*run(cmd, timeout=30))
 
 
 def check_backhaul():
@@ -540,6 +583,36 @@ def check_backhaul():
 
 
 BUSY_RETRY_S = 600  # first wait when the network looks busy; doubles each time
+HEAVY = ("check_speed", "check_backhaul")
+
+
+def first_delay(name, every, rnd=random.uniform):
+    """Seconds before a job's first run. Heavy tests start at a random time (2 min up to
+    one interval) so two units never test at the same moment."""
+    if name == "check_state":
+        return 5
+    if name in HEAVY:
+        return rnd(120, max(180, every))
+    return 60
+
+
+def next_delay(name, every, rnd=random.uniform):
+    """Seconds until a job runs again. Heavy tests drift by up to 10% each time, so two
+    units that happened to line up drift apart again."""
+    return every * (rnd(0.9, 1.1) if name in HEAVY else 1.0)
+
+
+def heavy_gate(now, every, last_done, max_gap, busy_why, backoff):
+    """Should a heavy test run now? Waits while the network looks busy (someone may be
+    on a call), backing off 10, 20, 40... min, but never longer than max_gap (or one
+    interval, if longer) since the last test. Returns (run now?, wait until, next backoff)."""
+    if max_gap <= 0 or not busy_why:
+        return True, None, None
+    deadline = last_done + max(max_gap, every)
+    if now >= deadline:
+        return True, None, None
+    wait = backoff or BUSY_RETRY_S
+    return False, min(now + wait, deadline), wait * 2
 
 
 def main():
@@ -557,14 +630,7 @@ def main():
     if arp_every > 0:
         threading.Thread(target=arp_loop, args=(arp_every,), daemon=True).start()
 
-    def first_delay(f, every):
-        if f is check_state:
-            return 5
-        if f in heavy:  # random start so two units never test at the same moment
-            return random.uniform(120, max(180, every))
-        return 60
-
-    next_run = {f: time.time() + first_delay(f, every) for f, every in jobs}
+    next_run = {f: time.time() + first_delay(f.__name__, every) for f, every in jobs}
     print("enabled: " + ", ".join(f"{f.__name__}={int(e)}s" for f, e in jobs if e > 0), flush=True)
     # Heavy tests wait while the network looks busy (someone may be on a call), backing
     # off 10, 20, 40... min, but never go longer than busy_max_interval_h without a test.
@@ -578,11 +644,10 @@ def main():
             if f in heavy and max_gap > 0:
                 # the backhaul test stays on the LAN: only the path to the router matters
                 why = network_busy(con, targets=["gateway"] if f is check_backhaul else None)
-                deadline = last_done[f] + max(max_gap, every)
-                if why and time.time() < deadline:
-                    wait = backoff.get(f, BUSY_RETRY_S)
-                    backoff[f] = wait * 2
-                    next_run[f] = min(time.time() + wait, deadline)
+                go, until, nxt = heavy_gate(time.time(), every, last_done[f], max_gap, why,
+                                            backoff.get(f))
+                if not go:
+                    backoff[f], next_run[f] = nxt, until
                     print(f"{f.__name__}: postponed, network looks busy ({why}); next try "
                           f"in {fmt_dur(next_run[f] - time.time())}", flush=True)
                     continue
@@ -596,8 +661,7 @@ def main():
                 print(f"{f.__name__}: {e}", flush=True)
             if f in heavy:
                 last_done[f] = time.time()
-            spread = random.uniform(0.9, 1.1) if f in heavy else 1.0
-            next_run[f] = time.time() + every * spread
+            next_run[f] = time.time() + next_delay(f.__name__, every)
         time.sleep(1)
 
 
