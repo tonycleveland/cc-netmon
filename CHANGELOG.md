@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- **Less wear on the SD card.** The database no longer forces every save onto
+  the card (SQLite `synchronous=NORMAL`, safe with the WAL mode it already
+  uses), and the pinger writes pings every 10 s instead of every 2 s. A sudden
+  power cut can lose the last few seconds of pings but can't corrupt the
+  database; a normal stop or reboot saves them first. README suggests a
+  high-endurance card. The write savings need checking on a Pi.
 - **IPv6 is now checked (lite).** On the cable, while the network has IPv6, each
   unit pings Cloudflare and Google over IPv6 every second (`targets6` in
   `[ping]`; blank turns it off). New events: **Internet unreachable over IPv6

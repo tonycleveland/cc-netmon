@@ -165,6 +165,9 @@ def connect(readonly=False):
     else:
         con = sqlite3.connect(DB_PATH, timeout=10)
         con.execute("PRAGMA journal_mode=WAL")
+        # In WAL mode, NORMAL skips forcing every commit onto the SD card (far less
+        # wear). A power cut can lose the last few seconds but can't corrupt the database.
+        con.execute("PRAGMA synchronous=NORMAL")
         con.executescript(SCHEMA)
         migrate(con)
         try:

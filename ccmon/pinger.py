@@ -7,6 +7,7 @@ packets all count the same way.
 """
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -150,16 +151,33 @@ def ping_worker(iface, target_name, v6=False):
         time.sleep(1)
 
 
+FLUSH_S = 10  # write pings in batches: fewer writes to the SD card. The dashboard's live
+             # status looks at the last 30 s, so it still updates in time.
+
+
+def flush(con):
+    with buf_lock:
+        rows = buf[:]
+        buf.clear()
+    if rows:
+        con.executemany("INSERT INTO pings VALUES(?,?,?,?)", rows)
+        con.commit()
+
+
 def flusher():
     con = connect()
     while True:
-        time.sleep(2)
-        with buf_lock:
-            rows = buf[:]
-            buf.clear()
-        if rows:
-            con.executemany("INSERT INTO pings VALUES(?,?,?,?)", rows)
-            con.commit()
+        time.sleep(FLUSH_S)
+        flush(con)
+
+
+def on_stop(signum, frame):
+    """Service stop or reboot: save the pings still waiting, so only a sudden power
+    cut loses the last few seconds."""
+    try:
+        flush(connect())
+    finally:
+        sys.exit(0)
 
 
 # ---------------------------------------------------------------- stuck Wi-Fi
@@ -338,6 +356,7 @@ def outage_watcher():
 
 
 def main():
+    signal.signal(signal.SIGTERM, on_stop)
     # close any events left open by a crash or power loss
     con = connect()
     con.execute("UPDATE events SET ts_end=ts_start, detail='monitor restarted during event' "

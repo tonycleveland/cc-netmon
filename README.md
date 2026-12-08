@@ -101,6 +101,8 @@ act as the backhaul-test target, so either Pi can be the gateway on any job.
 
 You need: Pi 5 + case + power supply, the 64 GB card, a computer with an SD
 reader, an Ethernet cable into your own router, and a free Tailscale account.
+A "high endurance" card (SanDisk High Endurance, Samsung PRO Endurance) is worth
+the few extra dollars: the monitor writes all day, every day it's out on a job.
 
 1. **Tailscale.** Sign up at tailscale.com and install it on your phone and
    laptop. Set up the access policy once (see *Tailscale access policy*

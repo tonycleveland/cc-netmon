@@ -227,6 +227,14 @@ while Tailscale is down.
   `tag:netmon` (tagged auth key, or tag in the admin console); grants for
   admin → units on 80/22 and unit → unit on 80. No installer flag added: a
   tagged auth key does the same with no extra step on the Pi.
+- 2026-12-08: SD card wear. The pinger committed every 2 s with SQLite's default
+  `synchronous=FULL`, so about 43,000 forced writes a day; volume (~50 MB/day)
+  was never the issue, the many small synced writes were. Now
+  `synchronous=NORMAL` for every connection (in WAL mode a power cut loses only
+  the last commits and can't corrupt the database) and pings are written every
+  10 s (`FLUSH_S`), flushed on SIGTERM so a stop or reboot loses nothing. 10 s
+  keeps the dashboard's 30 s live status and the busy check (last 60 s) working.
+  Not done: read-only root or logs in RAM (data must survive reboots; more setup).
 - 2026-12-08: Lite IPv6 monitoring (findings item 15). Why: Comcast and Verizon
   Fios hand out IPv6 and eero supports it, and Teams/Zoom prefer IPv6 when a home
   has it, so IPv6 can break calls while every IPv4 check looks clean. Kept lite:
