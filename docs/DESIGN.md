@@ -121,46 +121,53 @@ from both units, and classifies each incident:
 The satellite caches the gateway unit's LAN IP so the backhaul test still runs
 while Tailscale is down.
 
-## Known limits / not verified
+## Verified so far, and known limits
 
-- Only tested against simulated data (`tools/simulate.py`). Not yet run on
-  real Pi hardware as of 2026-11-29: ping/iw/nmcli/arp-scan/iperf3/LibreSpeed
-  parsing, Tailscale and the firewall still need a bench test (unplug the
-  cable a few times; check backhaul figures appear on a satellite unit).
-- DHCP check, lease watch and ARP check (added 2026-11-30) are tested only
-  offline: packet build/parse, the BPF filter (in an interpreter), and
-  `nmcli`/`arping` parsing against expected output. Bench test needed: that
-  eero answers the DISCOVER, that NetworkManager's `expiry` option moves on
-  renewal, and `arping` output on Trixie.
-- Wi-Fi join and disconnect handling (2026-11-30) is tested offline only: the
-  scan helper against sample `nmcli` output, and the pinger's link gating with a
-  faked link state. The `nmcli` error strings matched in `ccmon-wifi` need
-  checking on the bench (wrong password, out of range, DHCP failure).
-- `ccmon-wifi` passes the Wi-Fi password to `nmcli` as an argument, so it is
-  briefly visible in the process list (pre-existing; against the stdin rule).
+**Verified on hardware.** Two Pi 5 units ran two home tests on a Google/Nest
+Wifi mesh (2026-11-30 to 12-04, 92.5 h; 12-04 to 12-07, 72 h), gateway unit on
+the main router and satellite unit on a mesh point with Wi-Fi on. That exercised
+the 1 s pinger on both interfaces, `iw`/`nmcli` state, the LAN scan
+(`arp-scan`), LibreSpeed speed tests, `iperf3` backhaul tests, the DHCP server
+check, the lease watch, the ARP check, the Wi-Fi join, link-speed recording,
+Tailscale access and the two-unit combined view. Both raw exports replay with
+`tools/replay_export.py --check` (see `docs/findings-2026-12-04-home-test.md`).
+
+**Not yet verified on hardware** (simulator, replay or sample-output tests only):
+
+- Stuck-Wi-Fi recovery (2026-12-07): detection is checked against the 12-07
+  export, but the live reset (`nmcli connection down/up`), the driver reload
+  (`modprobe -r brcmfmac_wcc brcmfmac`, from the 3rd try) and the probe
+  recognising the drop as its own need a bench test: e.g. block the router's
+  replies on wlan0 only with `iptables -A INPUT -i wlan0 -s <router> -j DROP`
+  for 3 minutes.
+- IPv6 monitoring (2026-12-08): `ping -6 -I eth0` on Trixie, NetworkManager
+  picking up the router's IPv6 range, and a forced IPv6 outage (e.g.
+  `ip6tables -A INPUT -i eth0 -s 2606:4700:4700::1111 -j DROP` for a minute)
+  giving one `ipv6_down` and an alert.
+- SD-card write batching (2026-12-08): the actual reduction in writes.
+- `ccmon-wifi` saving the password through the profile file (2026-12-08):
+  join a WPA2 and a WPA3 network, with a password containing `\` and one
+  starting with a space.
+- `ccmon-wifi` error wording for wrong password, out of range and DHCP failure.
+- eero specifically: both home tests ran on Google/Nest Wifi. eero answering
+  the DHCP check and its IPv6 behaviour are still to be seen on a job.
+- Re-running `install.sh` on a Pi already tagged in Tailscale.
+
+**Known limits:**
+
 - Combined view needs the peer online at report time.
 - Device list double-counts phones using random MAC addresses.
 - `configparser` rewrites drop comments in `/etc/ccmon/ccmon.conf` after
   `ccmon-reset` runs.
-- Logo file (`logohorizontaltransparent.png`) still shows the deprecated
-  tagline "Home Technology Services"; swap when an updated logo exists.
-
-- Stuck-Wi-Fi recovery (2026-12-07) is tested only offline: detection against
-  the 2026-12-07 home-run export (replay) and the simulator. The live reset
-  (`nmcli connection down/up`), the driver reload (`modprobe -r brcmfmac_wcc
-  brcmfmac`, from the 3rd try) and the probe recognising the drop as its own
-  need a bench test: e.g. block the router's replies on wlan0 only with
-  `iptables -A INPUT -i wlan0 -s <router> -j DROP` for 3 minutes.
-- IPv6 monitoring (2026-12-08) is tested only offline: the simulator, and the
-  address parsing against sample `ip -6` output. Bench test needed: `ping -6 -I
-  eth0` on Trixie, that NetworkManager picks up the eero's IPv6 range, and a
-  forced IPv6 outage (e.g. `ip6tables -A INPUT -i eth0 -s 2606:4700:4700::1111
-  -j DROP` for a minute) gives one `ipv6_down` and an alert.
+- The setup page's forms have no CSRF token. Accepted: the dashboard is
+  reachable only over Tailscale (`etc/firewall.nft`), from the job owner's own
+  devices.
 - Test windows recorded before 2026-12-07 have only a finish time; the report
   estimates them as 70 s before to 5 s after it.
 - Report thresholds (loss > 1%, jitter > 30 ms) are looser than the runbook's
   Teams targets (< 0.1% loss, < 15 ms jitter per 15 s window). See
   `docs/reference/runbook-summary.md`.
+- Logo file still shows an older tagline; swap when an updated logo exists.
 
 ## Ideas not built
 
@@ -207,7 +214,7 @@ while Tailscale is down.
   Outages inside a window are listed as "not counted" unless they outlast it.
   Replaying the 2026-12-04 test gives 0.67% loss to 1.1.1.1 (was 0.77%) and
   0.03% to the router (was 0.13%), matching the hand analysis. Test interval
-  and iperf3 length were left alone (still Tony's call).
+  and iperf3 length were left alone (still an open question).
 - 2026-12-07: Stuck Wi-Fi (findings item 13). Rule: no router reply over Wi-Fi
   for `wifi_stuck_s` (120 s) while the cable reaches the router. The cable
   check is what makes it the monitor's fault rather than the customer's: the

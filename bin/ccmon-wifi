@@ -63,8 +63,31 @@ nmcli connection add type wifi ifname "$IF" con-name "$NAME" ssid "$SSID" \
   ipv4.route-metric 600 ipv6.route-metric 600 connection.autoconnect yes >/dev/null \
   || fail "couldn't create the Wi-Fi profile."
 if [ -n "$PASS" ]; then
-  nmcli connection modify "$NAME" wifi-sec.key-mgmt "$KEYMGMT" wifi-sec.psk "$PASS" \
-    || fail "couldn't save the password."
+  # Never put the password on a command line (any process can read those): set the
+  # key type with nmcli, then write the password into NetworkManager's own profile
+  # file (root-only) from stdin and reload that file.
+  nmcli connection modify "$NAME" wifi-sec.key-mgmt "$KEYMGMT" || fail "couldn't save the password."
+  FILE=$(nmcli -t -f NAME,FILENAME connection show | awk -F: -v n="$NAME" '$1 == n {print $2; exit}')
+  [ -f "$FILE" ] || fail "couldn't find the Wi-Fi profile file to save the password."
+  printf '%s' "$PASS" | python3 -c '
+import sys
+path, pw = sys.argv[1], sys.stdin.read()
+val = pw.replace("\\", "\\\\")          # keyfile escaping: backslash, leading space
+if val.startswith(" "):
+    val = "\\s" + val[1:]
+out, done = [], False
+for line in open(path).read().splitlines():
+    if line.strip().startswith("psk="):
+        continue
+    out.append(line)
+    if line.strip() == "[wifi-security]" and not done:
+        out.append("psk=" + val)
+        done = True
+if not done:
+    out += ["", "[wifi-security]", "psk=" + val]
+open(path, "w").write("\n".join(out) + "\n")
+' "$FILE" || fail "couldn't save the password."
+  nmcli connection load "$FILE" || fail "couldn't save the password."
 fi
 OUT=$(nmcli --wait 45 connection up "$NAME" 2>&1); RC=$?
 if [ $RC -ne 0 ]; then

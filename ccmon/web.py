@@ -11,7 +11,7 @@ import zipfile
 from flask import Flask, Response, jsonify, redirect, render_template, request
 
 from common import now as clock
-from common import (EVENT_LABELS, ROLES, Windows, active_interfaces, app_version, arp_state,
+from common import (EVENT_LABELS, ROLES, SIMULATED, Windows, active_interfaces, app_version, arp_state,
                     connect, csv_list, dumps, fetch_peer, fmt_dur, fmt_ts, iface_gateway,
                     iface_ipv4, iface_ipv6, iface_link_speed, iface_ready, is_v6, jitter,
                     link_is_slow, load_conf,
@@ -175,7 +175,7 @@ def api_network():
         seen = [r[0] for r in con.execute("SELECT DISTINCT server FROM dhcp WHERE ts>=? AND "
                                           "server IS NOT NULL ORDER BY server", (start,))]
         dhcp = {"ts": last, "offers": [r for r in rows if not r["error"]], "seen": seen}
-    ts_ip = run(["tailscale", "ip", "-4"], timeout=5)[1].split()
+    ts_ip = ["100.64.0.1"] if SIMULATED else run(["tailscale", "ip", "-4"], timeout=5)[1].split()
     return jsonify(ifaces=out, dhcp=dhcp, now=now, role=role(conf),
                    devices=con.execute("SELECT COUNT(*) FROM devices").fetchone()[0],
                    tailscale=ts_ip[0] if ts_ip else None)

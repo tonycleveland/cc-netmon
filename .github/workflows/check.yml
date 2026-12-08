@@ -1,0 +1,20 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install flask waitress
+      - name: Simulated two-unit job (regression check)
+        run: python tools/simulate.py --check
+      - name: Shell scripts
+        run: shellcheck -S warning bin/* install.sh tools/package.sh

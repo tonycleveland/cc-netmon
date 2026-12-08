@@ -15,6 +15,9 @@ CONF_PATH = os.environ.get("CCMON_CONF", "/etc/ccmon/ccmon.conf")
 DATA_DIR = os.environ.get("CCMON_DATA", "/var/lib/ccmon")
 DB_PATH = os.path.join(DATA_DIR, "ccmon.db")
 # Written by tools/package.sh, installed by install.sh to /opt/ccmon/VERSION
+# Set by tools/simulate.py: report only the simulated data, never this machine's own
+# network cards (on a Linux CI runner they would otherwise leak into the checks).
+SIMULATED = bool(os.environ.get("CCMON_SIM"))
 VERSION_PATH = os.environ.get("CCMON_VERSION", os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "VERSION"))
 
@@ -197,12 +200,17 @@ def run(cmd, timeout=30):
 
 
 def iface_ipv4(iface):
+    if SIMULATED:  # CCMON_SIM_IP = the simulated unit's wired address; Wi-Fi gets +100
+        a, b, c, d = os.environ.get("CCMON_SIM_IP", "192.168.4.20").split(".")
+        return f"{a}.{b}.{c}.{int(d) + (100 if iface.startswith('wl') else 0)}", 24
     rc, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", iface])
     m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", out)
     return (m.group(1), int(m.group(2))) if m else (None, None)
 
 
 def iface_gateway(iface):
+    if SIMULATED:
+        return "192.168.4.1"
     rc, out, _ = run(["ip", "-4", "route", "show", "default", "dev", iface])
     m = re.search(r"via (\d+\.\d+\.\d+\.\d+)", out)
     return m.group(1) if m else None
@@ -213,6 +221,8 @@ def iface_ipv6(iface):
     Empty when the network doesn't hand out IPv6 (or not yet). Ranges, not addresses:
     devices rotate their own IPv6 address daily for privacy, the range stays put.
     Private (fd00::) and link-local addresses don't reach the internet, so they don't count."""
+    if SIMULATED:
+        return []
     _, out, _ = run(["ip", "-6", "-o", "addr", "show", "dev", iface, "scope", "global"])
     nets = set()
     for addr, plen in re.findall(r"inet6 ([0-9a-f:]+)/(\d+)", out):
@@ -235,6 +245,8 @@ FULL_SPEED_MBPS = 1000  # the Pi 5's port; anything less means a cable or port p
 def iface_link_speed(iface):
     """Negotiated wired speed and duplex, e.g. (1000, 'full'). (None, None) when the
     link is down or the interface has no fixed speed (Wi-Fi)."""
+    if SIMULATED:
+        return None, None
     try:
         speed = int(open(f"/sys/class/net/{iface}/speed").read().strip())
         duplex = open(f"/sys/class/net/{iface}/duplex").read().strip()

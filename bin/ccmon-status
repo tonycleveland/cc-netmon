@@ -5,7 +5,8 @@ echo "== Version: $(cat /opt/ccmon/VERSION 2>/dev/null || echo unknown)"
 echo "== Services"; systemctl --no-pager --plain is-active ccmon-pinger ccmon-probe ccmon-web ccmon-iperf tailscaled | paste <(echo -e "pinger\nprobe\nweb\niperf\ntailscale") -
 echo "== Addresses"; ip -4 -br addr | grep -v '^lo'
 V6=$(ip -6 -o addr show scope global 2>/dev/null | awk '$4 !~ /^f[cd]/ {print $2": "$4}')
-echo "== IPv6 (public)"; echo "${V6:-none: this network doesn't use IPv6 (that's fine)}"
+[ -n "$V6" ] || V6="none: this network doesn't use IPv6 (that's fine)"
+echo "== IPv6 (public)"; echo "$V6"
 echo "== Cable link speed (should be 1000 Mb/s full)"
 for n in /sys/class/net/eth*; do
   [ -e "$n" ] || continue

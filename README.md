@@ -1,10 +1,46 @@
 # Connected Craftsman Network Monitor (ccmon)
 
+[![check](https://github.com/tonycleveland/cc-netmon/actions/workflows/check.yml/badge.svg)](https://github.com/tonycleveland/cc-netmon/actions/workflows/check.yml)
+
 A leave-behind Raspberry Pi 5 that logs a customer's network for a few days.
 Plug in Ethernet and power. It records outages, latency, jitter, packet loss,
 DNS, speed, Wi-Fi and LAN changes, sends phone alerts, and produces a branded
 report you can hand the customer or their ISP. You reach it from anywhere
 over Tailscale. No router changes needed.
+
+## Why it exists
+
+"The Wi-Fi keeps dropping" and "my Teams calls freeze" are hard to fix from a
+single visit: the problem is rarely happening while you're there, and the
+router's own logs seldom say whether the internet line, the router, the mesh
+link or the Wi-Fi was at fault. This monitor stays behind for a few days,
+measures every second, and turns what it saw into a plain-language report that
+points at the cause.
+
+**What's worth a look in the code:**
+
+- **Two units, one diagnosis.** One unit sits at the main router and one at a
+  mesh point. Lining up their outages second by second separates an internet
+  line problem (both lose the internet), a router reboot (both lose the router)
+  and a mesh backhaul drop (only the satellite does). See `combine()` in
+  `ccmon/web.py` and the table in `docs/DESIGN.md`.
+- **The monitor doesn't blame the network for its own doing.** Its speed tests
+  wait while the network looks busy, and their time windows (from both units)
+  are left out of the figures. A stuck Wi-Fi radio on the Pi is detected, reset
+  and counted as monitor downtime, not a customer outage.
+- **Tested against real data.** Two multi-day field runs on real hardware are
+  replayed by `tools/replay_export.py` against known results, and a simulated
+  two-unit job (`tools/simulate.py --check`) runs on every push. The field
+  test write-up is in `docs/findings-2026-12-04-home-test.md`.
+- **Metadata only.** Timing, outages, address checks and a device list. It never
+  captures traffic contents, and the dashboard is reachable only over Tailscale.
+
+| Dashboard | Customer report (two-unit view) |
+|---|---|
+| ![Dashboard](docs/screenshots/dashboard.png) | ![Report](docs/screenshots/report.png) |
+
+Screenshots use the simulator's made-up data. Design reasoning and the decision
+log are in `docs/DESIGN.md`; layout, checks and project rules in `CONTRIBUTING.md`.
 
 ## What it measures
 
@@ -406,6 +442,7 @@ contents of any traffic. Data is erased when the device is collected."
 
 ## Files
 
+`CONTRIBUTING.md` layout, checks and project rules · `docs/DESIGN.md` reasoning and decision log ·
 `install.sh` provisioning · `ccmon-iperf` service is the backhaul-test target · `ccmon/` Python services + dashboard ·
 `bin/` helper commands · `systemd/` services · `etc/` config, firewall, sysctl ·
 `tools/` PC-side helpers: `simulate.py` (fake two-unit job, regression check),
@@ -413,3 +450,10 @@ contents of any traffic. Data is erased when the device is collected."
 `.sim/exports/`, which git ignores) and `package.sh` (builds the bundle).
 Settings live in `/etc/ccmon/ccmon.conf` on the Pi. Data lives in
 `/var/lib/ccmon/ccmon.db` (about 40 MB/day with Wi-Fi on).
+
+## License
+
+The code is under the MIT License (see `LICENSE`). The Connected Craftsman name
+and logo (`ccmon/static/logo.png`) are not covered by it: don't use them for
+your own builds. Chart.js is bundled under its own MIT license
+(`ccmon/static/chart.js-LICENSE.md`).

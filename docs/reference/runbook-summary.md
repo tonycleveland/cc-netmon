@@ -1,9 +1,9 @@
 # eero call-drop runbook: the parts this code depends on
 
-The full runbook lives in the Connected Craftsman claude.ai project as
-**"eero Teams call-drop runbook v3 (2026-11).md"** (v3.2, 2026-11-27). That copy
-is the source of truth; this is a summary of what `web.py` encodes, so a change
-to the runbook can be checked against the code.
+The full runbook is an internal Connected Craftsman document, "eero Teams
+call-drop runbook" (v3.2, 2026-11-27), and is the source of truth. This is a
+summary of the parts `web.py` encodes, so a change to the runbook can be checked
+against the code.
 
 ## Track B, Step B0: 48-hour dual ping test
 

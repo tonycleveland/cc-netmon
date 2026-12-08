@@ -1,6 +1,20 @@
 # Changelog
 
 ## Unreleased
+- `ccmon-wifi` no longer puts the Wi-Fi password on a command line (where any
+  process could read it): it writes it into NetworkManager's root-only profile
+  file from stdin and reloads it. **Needs a join test on a Pi.**
+- `ccmon-status`: fixed the IPv6 line (an apostrophe could break the script).
+- GitHub Actions check: `simulate.py --check` and `shellcheck` on every push.
+  The simulator now shows only made-up values (unit names, addresses,
+  Tailscale IP) rather than the computer it runs on (`CCMON_SIM`).
+- README: overview for visitors, screenshots, check badge. DESIGN "Known
+  limits" rewritten to show what the home field tests verified on hardware;
+  CSRF decision recorded. Findings doc reworded as a field-test write-up.
+- MIT `LICENSE` added (the Connected Craftsman name and logo excluded; see
+  README "License"). New `CONTRIBUTING.md` (layout, checks and
+  project rules) and a short `CLAUDE.md` that imports it for Claude Code. Runbook summary no longer points at a private
+  workspace.
 - **Less wear on the SD card.** The database no longer forces every save onto
   the card (SQLite `synchronous=NORMAL`, safe with the WAL mode it already
   uses), and the pinger writes pings every 10 s instead of every 2 s. A sudden
@@ -83,7 +97,7 @@
   `/etc/ccmon/ccmon.conf` after install, subscribe on a phone, and change it.
 - README: what the installer sets (unit name, topic, Tailscale) versus what the
   setup page sets per job, and how to switch between one and two units without
-  re-installing. Same rule recorded in docs/DESIGN.md.
+  re-installing. Same rule recorded in CONTRIBUTING.md and docs/DESIGN.md.
 - Dashboard works on phones: charts keep a fixed height instead of shrinking to a
   strip, legend moves under the chart in small type, time axis uses evenly spaced
   short labels, and the events table becomes a stacked list. Charts redraw when the

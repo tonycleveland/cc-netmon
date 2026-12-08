@@ -154,8 +154,10 @@ def main():
                 (T2 + 5000, T2 + 5020, "gateway_down", "eth0"), (T3, T3 + 181, "gateway_down", "eth0")],
                backhaul=True)
     procs = []
-    for d in (gw, sat):
-        env = dict(os.environ, CCMON_DATA=d, CCMON_CONF=os.path.join(d, "ccmon.conf"))
+    for d, unit, ip in ((gw, "cc-netmon-1", "192.168.4.20"), (sat, "cc-netmon-2", "192.168.4.21")):
+        # CCMON_SIM: show only simulated values (unit name, addresses), never this PC's own
+        env = dict(os.environ, CCMON_DATA=d, CCMON_CONF=os.path.join(d, "ccmon.conf"), CCMON_SIM="1",
+                   CCMON_UNIT=unit, CCMON_SIM_IP=ip)
         procs.append(subprocess.Popen([sys.executable, "web.py"], cwd=APP, env=env))
     time.sleep(2.5)
     pages = ["/", "/report", "/setup", "/api/info", "/api/status", "/api/network", "/api/series?hours=0",

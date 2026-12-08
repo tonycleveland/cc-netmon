@@ -1,14 +1,16 @@
-# Home bench test: findings and change requests (2026-12-04, updated 2026-12-07)
+# Field test: two units on a home mesh network (2026-11-30 to 2026-12-07)
 
-**For:** the coding session working on `cc-netmon`.
-**From:** the analysis of two raw-data exports taken at the end of a 92.5-hour test
-on Tony's own home network (Google/Nest Wifi mesh, 192.168.86.0/24).
+Two monitors ran for two stretches (92.5 h, then 72 h) on the owner's own home
+network, a Google/Nest Wifi mesh (192.168.86.0/24): one unit wired to the main
+router, one wired to a mesh point with its Wi-Fi on. Parts 1 and 3 say what the
+data showed about the network. The numbered items are what the test exposed in
+the monitor itself: what was seen, why it matters, the change, and how it is
+checked. The Progress table tracks which are done.
 
-**Read this first:** the code changed after these exports were taken. When this
-was written, the working tree also had uncommitted edits in `pinger.py`,
-`probe.py`, `common.py`, templates and docs. File and function names below are
-pointers, not exact locations. Check each item against the current code before
-changing anything. Some may already be handled.
+The raw exports stay out of git (they hold MAC addresses);
+`tools/replay_export.py` replays them against the expected results listed here.
+The code has changed since the exports were taken, so file and function names
+below are pointers, not exact locations.
 
 ## Progress (updated 2026-12-07)
 
@@ -16,7 +18,7 @@ changing anything. Some may already be handled.
 |---|---|
 | 9. Replay exports | **Done.** `tools/replay_export.py GW.zip SAT.zip --check`. Checks for items not built yet print as PENDING; make each one required when its item lands. |
 | 1. Slow Ethernet link | **Done.** Recorded, alerted, on dashboard/status/API, and in the report (note + "limited by monitor's link" on tiles, including the peer's cable for backhaul). Reading `/sys/class/net` needs a Pi check. |
-| 2. Test load / skew | **Done.** Tests record `ts_start`; both units' windows are left out of figures, outages inside them listed as not counted, charts shaded. Replay: 0.67% / 0.03%. Busy-network backoff as before. Backhaul interval and iperf3 length unchanged (open question for Tony). Optional "latency under load" figure not built. |
+| 2. Test load / skew | **Done.** Tests record `ts_start`; both units' windows are left out of figures, outages inside them listed as not counted, charts shaded. Replay: 0.67% / 0.03%. Busy-network backoff as before. Backhaul interval and iperf3 length unchanged (open question). Optional "latency under load" figure not built. |
 | 12. Tailscale docs | **Done.** README section, build steps use a tagged auth key, installer message, `ccmon-status` peer check. No `--advertise-tags` flag (a tagged auth key covers it). |
 | 13. Stuck Wi-Fi | **Done, needs bench test.** Live detection + reset in the pinger; the report also finds it in recorded pings. Replay of 12-07: one 10.6 h period, wlan0 loss 0.03%. Reset and driver reload unverified on hardware. "Both units' Wi-Fi down at once" exclusion not built (the cable check covers a shared cause). |
 | 6 | Not started (medium). The stuck-Wi-Fi note already mentions placement when the signal was above -35 dBm. |
@@ -483,10 +485,10 @@ alert; on a network without IPv6 nothing extra is recorded.
 ## Not requested
 
 - Fixing the home network itself: the cable check and asking the ISP about
-  Dec 1–2 are Tony's to do.
+  Dec 1–2 are the owner's to do.
 - Changing test intervals. Two-hour speed tests are fine once item 2 is in place.
 
-## Housekeeping for the code session
+## Housekeeping for each change
 
 - Add each change to `CHANGELOG.md` and the decision log in `docs/DESIGN.md`.
 - Run `python tools/simulate.py --check` after changes, plus the new replay check
