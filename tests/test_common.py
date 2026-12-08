@@ -213,10 +213,10 @@ def test_peer_addr_uses_tailscale_and_caches(monkeypatch):
 
     def ts(cmd, timeout=30):
         calls.append(cmd)
-        return (0, "100.76.152.61\n", "") if cmd[-1] == "cc-netmon-1" else (1, "", "no peer")
+        return (0, "100.64.0.10\n", "") if cmd[-1] == "cc-netmon-1" else (1, "", "no peer")
     monkeypatch.setattr(common, "run", ts)
-    assert common.peer_addr("cc-netmon-1") == "100.76.152.61"
-    assert common.peer_addr("cc-netmon-1:8080") == "100.76.152.61:8080"
+    assert common.peer_addr("cc-netmon-1") == "100.64.0.10"
+    assert common.peer_addr("cc-netmon-1:8080") == "100.64.0.10:8080"
     assert len(calls) == 1                             # cached
     assert common.peer_addr("127.0.0.1:8102") == "127.0.0.1:8102"   # already an address
     assert common.peer_addr("fd7a:115c::1") == "fd7a:115c::1"

@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read   # read-only: pull requests from forks run these checks too
+
 jobs:
   check:
     runs-on: ubuntu-latest
